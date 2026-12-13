@@ -112,6 +112,7 @@ function course() {
       <button class="btn big primary" id="go">▶ Начать ${min} минут</button>
       <div class="hero-sub">${nl ? `Следующий урок: <b>${esc(nl.title)}</b>` : 'Все уроки пройдены — сессия будет из повторения 💪'}${due ? ` · к повторению: <b>${due}</b>` : ''}</div>
     </section>
+    <section class="card"><h2>🎓 Продвинутый английский</h2><p>Подготовка к экзаменам и переезду: Австралия, Канада, США. Практические задания для B1–C1.</p><a class="btn big primary" href="advanced.html" style="display:block;text-align:center;text-decoration:none">Начать подготовку к экзаменам →</a></section>
     <div id="units"></div>
   </div>`);
   main.append(el);
