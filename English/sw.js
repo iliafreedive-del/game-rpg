@@ -1,6 +1,6 @@
 // Офлайн-кэш: приложение работает без интернета после первого открытия.
-const CACHE = 'english-v6';
-const FILES = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/data.js', 'js/drills.js', 'js/check.js', 'js/store.js',
+const CACHE = 'english-v7';
+const FILES = ['./', 'index.html', 'advanced.html', 'css/style.css', 'js/app.js', 'js/data.js', 'js/drills.js', 'js/check.js', 'js/store.js',
   'js/speech.js', 'js/exercises.js', 'js/explain.js', 'js/gloss.js', 'js/lang.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE)
