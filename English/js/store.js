@@ -5,7 +5,7 @@ const DEFAULTS = {
   lessons: {},   // id -> {stars, best, times}
   srs: {},       // ключ карточки -> {box, due, ok, bad}
   days: {},      // 'YYYY-MM-DD' -> {sec, xp, n, ok, focus}
-  settings: { rate: 0.9, voice: '', mic: true, sfx: true, autoplay: true, unlockAll: false, focusMin: 15 },
+  settings: { rate: 0.9, voice: '', muted: false, mic: true, sfx: true, autoplay: true, unlockAll: false, focusMin: 15 },
 };
 
 function load() {
