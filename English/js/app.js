@@ -839,16 +839,33 @@ R.word_type = (ex, body, foot) => {
   setTimeout(() => inp.focus(), 50);
 };
 
-R.match = (ex, body) => {
+R.match = (ex, body, foot) => {
   const el = prompt(body, 'Найди пары', '<div class="match"><div class="col l"></div><div class="col r"></div></div>');
   let selL = null, selR = null, left = ex.pairs.length, errors = 0;
+  let completed = false;
+  const skip = h('<button type="button" class="btn big" id="skip-match">Пропустить задание →</button>');
+  skip.onclick = () => {
+    if (completed) return;
+    completed = true;
+    skip.disabled = true;
+    el.querySelectorAll('button').forEach(b => b.disabled = true);
+    window.speechSynthesis?.cancel();
+    next();
+  };
+  foot.append(skip);
   const tryPair = () => {
-    if (!selL || !selR) return;
+    if (completed || !selL || !selR) return;
     const [a, b] = [selL, selR]; selL = selR = null;
     if (a.dataset.k === b.dataset.k) {
       [a, b].forEach(x => { x.classList.remove('sel'); x.classList.add('ok'); x.disabled = true; });
       beep('tick');
-      if (--left === 0) setTimeout(() => result({ ok: errors <= 1, answer: errors > 1 ? 'Пары найдены, но с ошибками' : null }), 300);
+      if (--left === 0) {
+        completed = true;
+        skip.disabled = true;
+        setTimeout(() => {
+          if (el.isConnected && run && run.queue[run.i] === ex) result({ ok: errors <= 1, answer: errors > 1 ? 'Пары найдены, но с ошибками' : null });
+        }, 300);
+      }
     } else {
       errors++;
       [a, b].forEach(x => { x.classList.remove('sel'); x.classList.add('no'); setTimeout(() => x.classList.remove('no'), 450); });
