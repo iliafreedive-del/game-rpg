@@ -134,3 +134,25 @@ test('folded fingers distinguish fist and V',()=>{
  assert.equal(h.evalIn('handShape(hand).label'),'Победа')
  assert.equal(h.evalIn('fold(5);fold(9);handShape(hand).label'),'Кулак')
 })
+function visionHarness(){
+ const h=harness()
+ h.evalIn(fs.readFileSync(path.join(__dirname,'vision.js'),'utf8'))
+ return h
+}
+test('overlapping cars suppress duplicates, preserve IDs and allow other classes',()=>{
+ const h=visionHarness()
+ h.evalIn(`function boxes(offset){
+ const a=new Float32Array(116*8400)
+ for(let i=0;i<3;i++){a[i]=100+i+offset;a[8400+i]=150;a[16800+i]=a[25200+i]=50;a[(i===2?4:6)*8400+i]=.9}
+ return sceneVision.decode(a).map(x=>x.id).join(',')}`)
+ assert.equal(h.evalIn('boxes(0)'),'1,2')
+ assert.equal(h.evalIn('boxes(5)'),'1,2')
+ assert.equal(h.evalIn('boxes(100)'),'3,4')
+})
+test('repeat requires high low high, consistent side and fresh samples',()=>{
+ const h=visionHarness()
+ h.evalIn('function pair(a,t,s=0){sampleRep(a,t,s);sampleRep(a,t+90,s)}')
+ assert.equal(h.evalIn('pair(90,0);pair(170,300);pair(130,500);pair(170,700);rep.count'),0)
+ assert.equal(h.evalIn('pair(90,900);pair(170,1200);rep.count'),1)
+ assert.equal(h.evalIn('pair(90,1500);pair(170,2500);pair(90,2800);pair(170,3100,1);rep.count'),1)
+})
