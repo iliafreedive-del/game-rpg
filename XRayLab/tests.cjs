@@ -229,14 +229,53 @@ if(process.env.HEDIN_PUSH_LOG && process.env.HEDIN_SQUAT_LOG){
   for(const file of [process.env.HEDIN_PUSH_LOG,process.env.HEDIN_SQUAT_LOG]){
    let last=0
    for(const line of fs.readFileSync(file,'utf8').trim().split('\n')){
-    const {seconds,points}=JSON.parse(line)
+    const {seconds,points,world}=JSON.parse(line)
     last=Math.round(seconds*1000)
     if(!points.length)continue
     const raw=points.map(([x,y,z,visibility])=>({x,y,z,visibility}))
-    h.evalIn('stableTracks.poseLandmarks={at:'+(offset+last)+',raw:'+JSON.stringify(raw)+'};drawSport({poseLandmarks:stableTracks.poseLandmarks.raw})')
+    h.evalIn('stableTracks.poseLandmarks={at:'+(offset+last)+',world:'+JSON.stringify(world.map(([x,y,z])=>({x,y,z})))+',raw:'+JSON.stringify(raw)+'};drawSport({poseLandmarks:stableTracks.poseLandmarks.raw})')
    }
    offset+=last+100
   }
   assert.equal(h.evalIn('workout.events.map(e=>e.kind).join(",")'),[...Array(7).fill('push'),...Array(5).fill('squat')].join(','))
  })
 }
+test('3D angles and angular speeds require visible landmarks on each side',()=>{
+ const h=visionHarness()
+ h.evalIn(`const raw=Array.from({length:33},()=>({visibility:1}))
+ const xyz=raw.map(()=>({x:0,y:0,z:0}))
+ xyz[11].x=xyz[12].x=1;xyz[15].z=1;xyz[16].x=-1
+ const first=spatialPose(raw,poseWorld({za:xyz}),0)
+ xyz[15]={x:-1,y:0,z:0};raw[16].visibility=.1
+ const next=spatialPose(raw,xyz,200,{t:0,spatial:first})`)
+ assert.equal(h.evalIn('first.delta[0]'),90)
+ assert.equal(h.evalIn('next.speed[0]'),450)
+ assert.equal(h.evalIn('next.delta[0]'),null)
+ assert.equal(h.evalIn('next.degrees[1]'),null)
+ assert.equal(h.evalIn('angle3([0,0,0],[0,0,0],[1,1,1])'),null)
+})
+test('forecast is bounded, expires, resets and does not change source data',()=>{
+ const h=visionHarness()
+ h.evalIn(`forecast([{x:.2,y:.4}],0);forecast([{x:.3,y:.4}],100)
+ const hidden=[{x:0,y:0,visibility:.01}], result=forecast(hidden,250)`)
+ assert.equal(h.evalIn('result.estimated[0]'),0)
+ assert.ok(h.evalIn('result.points[0].x>.30&&result.points[0].x<=.345'))
+ assert.equal(h.evalIn('hidden[0].x'),0)
+ assert.equal(h.evalIn('forecast(hidden,301).points[0]'),null)
+ assert.equal(h.evalIn('resetWorkout();forecast(hidden,180).points[0]'),null)
+})
+test('clip review scrubs recorded 3D samples without changing count',()=>{
+ const h=visionHarness()
+ h.evalIn(`window.clipActive=true;mode="body";const raw=Array.from({length:33},()=>({x:.5,y:.5,z:0,visibility:1}))
+ for(const at of [100,700]){stableTracks.poseLandmarks={at,raw,world:raw};drawSport({poseLandmarks:raw})}
+ finishReview()`)
+ assert.match(h.elements.reviewTime.textContent,/0\.7/)
+ h.elements.reviewAt.value='0';h.elements.reviewAt.oninput()
+ h.elements.yaw.oninput()
+ assert.match(h.elements.reviewTime.textContent,/0\.1/)
+ assert.equal(h.evalIn('historyPose.length'),2)
+ h.elements.spaceCSV.onclick()
+ assert.equal(h.downloads.length,1)
+ h.elements.zeroRep.onclick()
+ assert.equal(h.elements.reviewBar.hidden,true)
+})

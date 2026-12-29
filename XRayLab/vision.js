@@ -107,8 +107,106 @@ const sceneVision=(()=>{
  return {draw,reset,decode}
 })()
 
+// The pinned Holistic 0.5.1675471629 bundle maps world_landmarks to "za".
+function poseWorld(result){
+ const points=result.poseWorldLandmarks??result.za
+ return points?.length===33?points:null
+}
+let memory=[]
+function forecast(raw,t){
+ const estimated=[]
+ const points=raw.map((p,i)=>{
+  const old=memory[i],dt=t-old?.t
+  if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&(p.visibility??1)>=.38){
+   const rate=dt>0&&dt<=200?1/dt:0
+   memory[i]={t,x:p.x,y:p.y,vx:rate?(p.x-old.x)*rate:0,vy:rate?(p.y-old.y)*rate:0}
+   return p
+  }
+  if(!(dt>0&&dt<=200))return null
+  const factor=Math.min(dt*.65,60,.045/Math.max(.00001,Math.hypot(old.vx,old.vy)))
+  estimated.push(i)
+  return {x:clamp(old.x+old.vx*factor,0,1),y:clamp(old.y+old.vy*factor,0,1),estimated:true}
+ })
+ return {points,estimated}
+}
+const jointGroups=[[11,13,15],[23,25,27],[11,23,25],[13,11,23],[25,27,31]]
+const pairNames=['Локти','Колени','Таз','Плечи','Голеностоп']
+function angle3(a,b,c){
+ if(!a||!b||!c)return null
+ const u=a.map((x,i)=>x-b[i]),v=c.map((x,i)=>x-b[i])
+ const size=Math.hypot(...u)*Math.hypot(...v)
+ if(!Number.isFinite(size)||size<1e-6)return null
+ return Math.acos(clamp(u.reduce((sum,x,i)=>sum+x*v[i],0)/size,-1,1))*180/Math.PI
+}
+function spatialPose(raw,world,t,prev){
+ const xyz=raw.map((p,i)=>{
+  const v=world?.[i]
+  if(!v||!p||(p.visibility??0)<.55||![v.x,v.y,v.z].every(Number.isFinite))return null
+  return [v.x,v.y,v.z]
+ })
+ const degrees=jointGroups.flatMap(ids=>[0,1].map(s=>angle3(...ids.map(i=>xyz[i+s]))))
+ const delta=jointGroups.map((_,j)=>{
+  const [a,b]=degrees.slice(j*2,j*2+2)
+  return a==null||b==null?null:Math.abs(a-b)
+ })
+ const dt=t-prev?.t
+ const speed=degrees.map((a,i)=>{
+  const b=prev?.spatial?.degrees[i]
+  return a!=null&&b!=null&&dt>0&&dt<=350?(a-b)*1000/dt:null
+ })
+ return {xyz,degrees,delta,speed}
+}
+function displaySpace(frame){
+ const panel=$('spacePanel')
+ panel.hidden=!frame
+ if(!frame)return
+ const {xyz,degrees,delta}=frame.spatial
+ const pretty=x=>x==null?'—':Math.round(x)+'°'
+ $('pairs').textContent=pairNames.map((name,i)=>name+'   '+pretty(degrees[2*i])+' / '+pretty(degrees[2*i+1])+'   Δ '+pretty(delta[i])).join('\n')
+ $('quality').textContent='3D · '+xyz.filter(Boolean).length+'/33   ·   Прогноз 2D · '+frame.estimated.length
+ const canvas=$('spaceView'),g=canvas.getContext?.('2d')
+ if(!g)return
+ const yaw=Number($('yaw').value||0)*Math.PI/180
+ g.clearRect(0,0,320,250)
+ const pts=xyz.map(v=>v&&[160+110*(v[0]*Math.cos(yaw)+v[2]*Math.sin(yaw)),130+110*v[1]])
+ g.lineWidth=3;g.lineCap='round'
+ for(const chain of links)for(let j=1;j<chain.length;j++){
+  const i=chain[j],a=pts[chain[j-1]],b=pts[i]
+  if(!a||!b)continue
+  g.strokeStyle=i%2?'#62eac3':'#95b9ff';g.beginPath();g.moveTo(...a);g.lineTo(...b);g.stroke()
+ }
+ for(const v of pts)if(v){g.fillStyle='white';g.beginPath();g.arc(...v,2.4,0,Math.PI*2);g.fill()}
+}
+function reviewSpace(){
+ const frame=$('reviewBar').hidden?historyPose.at(-1):historyPose[Number($('reviewAt').value)]
+ if(frame)$('reviewTime').textContent='Кадр модели · '+(frame.t/1000).toFixed(1)+' с'
+ displaySpace(frame)
+}
+$('yaw').oninput=reviewSpace
+$('reviewAt').oninput=reviewSpace
+function finishReview(){
+ if(!historyPose.length)return
+ $('reviewAt').value=$('reviewAt').max=String(historyPose.length-1)
+ $('reviewBar').hidden=false
+ reviewSpace()
+}
+$('spaceCSV').onclick=()=>{
+ if(!historyPose.length)return
+ const rows=['time_ms,joint,left_deg,right_deg,delta_deg,left_deg_s,right_deg_s']
+ for(const {t,spatial:s} of historyPose){
+  ;['elbow','knee','hip','shoulder','ankle'].forEach((name,i)=>{
+   const j=i*2
+   rows.push([t,name,s.degrees[j],s.degrees[j+1],s.delta[i],s.speed[j],s.speed[j+1]].join(','))
+  })
+ }
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([rows.join('\n')],{type:'text/csv'}))
+ a.download='angles3d.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+
 let rep={},workout
 function resetWorkout(){
+ memory=[];displaySpace(null);$('reviewBar').hidden=true
  rep={count:0}
  workout={push:0,squat:0,events:[]}
  $('workout').hidden=true;$('eventLog').hidden=true
@@ -196,18 +294,23 @@ function drawSport(r){
   if(lastSample!==t){
    lastSample=t
    const raw=track.raw||p,angles=analyzePose(raw,t,mode)
-   historyPose.push({t,mode,push:workout.push,squat:workout.squat,count:rep.count,angles,points:raw.map(v=>[v.x,v.y,v.z??null,v.visibility??null])})
+   const spatial=spatialPose(raw,track.world,t,historyPose.at(-1))
+   const {points:overlay,estimated}=forecast(raw,t)
+   track.overlay=overlay
+   historyPose.push({t,mode,spatial,estimated,push:workout.push,squat:workout.squat,count:rep.count,angles,points:raw.map(v=>[v.x,v.y,v.z??null,v.visibility??null])})
+   displaySpace(historyPose.at(-1))
    if(historyPose.length>1500)historyPose.shift()
   }
-  const visible=i=>p[i]&&(p[i].visibility??1)>.32
+  const view=(track.overlay||p).map((v,i)=>v?.estimated?v:v?p[i]:null)
+  const visible=i=>!!view[i]
   ctx.lineWidth=Math.max(2,W/250);ctx.strokeStyle='#52ffcf'
   for(const chain of links)for(let j=1;j<chain.length;j++){
    const i=chain[j-1],k=chain[j];if(!visible(i)||!visible(k))continue
-   const a=pt(p,i),b=pt(p,k);ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke()
+   const a=pt(view,i),b=pt(view,k);ctx.strokeStyle=view[i].estimated||view[k].estimated?'#aab5c5':'#52ffcf';ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke()
   }
-  p.forEach((v,i)=>{
+  view.forEach((v,i)=>{
    if(!visible(i))return
-   const a=xy(v);ctx.fillStyle=v.visibility<.65?'#ffc24b':'#61ddff'
+   const a=xy(v);ctx.fillStyle=v.estimated?'#aab5c5':v.visibility<.65?'#ffc24b':'#61ddff'
    ctx.beginPath();ctx.arc(a.x,a.y,i<11?2:4,0,Math.PI*2);ctx.fill()
   })
   const angles=historyPose.at(-1)?.angles||[]
@@ -217,11 +320,11 @@ function drawSport(r){
    const a=pt(p,i),x=clamp(a.x+(j%2?7:-47),0,W-42),y=clamp(a.y,20,H-4)
    ctx.fillStyle='#06121dcc';ctx.fillRect(x,y-15,42,19);ctx.fillStyle='white';ctx.fillText(Math.round(n)+'°',x+2,y)
   })
-  label=mode==='body'?'Точки · '+p.filter((_,i)=>visible(i)).length+'/33':'Повторов · '+rep.count
+  label=mode==='body'?'Точки · '+view.filter(v=>v&&!v.estimated).length+'/33':'Повторов · '+rep.count
   if(mode==='auto'){
    label=totals()
   }else if(mode!=='body')label+=t-rep.time>350||!rep.time?' · Нужна поза':rep.phase==='down'?' · Вверх':rep.phase==='up'?' · Вниз':' · Старт'
- }else if(mode!=='auto')label+=' · Поиск позы'
+ }else {displaySpace(null);if(mode!=='auto')label+=' · Поиск позы'}
  if(['auto','squat','push'].includes(mode)){
   const event=workout.events.at(-1)
   const active=valid&&t-rep.time<350
@@ -243,13 +346,13 @@ $('eventLog').onclick=()=>{
 }
 function exportPose(csv){
  if(!historyPose.length){$('status').textContent='Сначала включи режим тела или упражнения';return}
- const data=csv?['time_ms,mode,count,push,squat,point,x,y,z,visibility,left_elbow,right_elbow,left_knee,right_knee',...historyPose.flatMap(f=>f.points.map((p,i)=>[f.t,f.mode,f.count,f.push,f.squat,i,...p,...f.angles].join(',')))].join('\n'):JSON.stringify(historyPose)
+ const data=csv?['time_ms,mode,count,push,squat,point,x,y,z,visibility,left_elbow,right_elbow,left_knee,right_knee,world_x,world_y,world_z,predicted_overlay',...historyPose.flatMap(f=>f.points.map((p,i)=>[f.t,f.mode,f.count,f.push,f.squat,i,...p,...f.angles,...(f.spatial.xyz[i]||[null,null,null]),Number(f.estimated.includes(i))].join(',')))].join('\n'):JSON.stringify(historyPose)
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:csv?'text/csv':'application/json'}));a.download='pose.'+(csv?'csv':'json');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
 }
 $('poseCSV').onclick=()=>exportPose(true)
 $('poseJSON').onclick=()=>exportPose(false)
 
-window.clearPoseLog=()=>{historyPose=[];lastSample=null}
+window.clearPoseLog=()=>{historyPose=[];lastSample=null;memory=[]}
 let clipURL,clipMirror
 window.endClip=()=>{
  if(!clipURL)return
@@ -288,20 +391,20 @@ $('analyzeClip').onclick=async()=>{
   if(token!==session)return
   const active=model=new window.Holistic({locateFile:f=>base+f})
   active.setOptions({modelComplexity:1,smoothLandmarks:true,minDetectionConfidence:.42,minTrackingConfidence:.4})
-  let frame
-  active.onResults(r=>{frame=r.poseLandmarks})
+  let frame,world
+  active.onResults(r=>{frame=r.poseLandmarks;world=poseWorld(r)})
   for(let i=0;i<video.duration*10&&token===session;i++){
    if(i){const sought=mediaEvent('seeked',token);video.currentTime=i/10;await sought}
    frame=null
    await timeout(active.send({image:video}),30000,'Модель не ответила')
    if(token!==session)return
-   if(frame?.length)stableTracks.poseLandmarks={points:frame,raw:frame,at:i*100}
+   if(frame?.length)stableTracks.poseLandmarks={points:frame,raw:frame,world,at:i*100}
    else delete stableTracks.poseLandmarks
    draw({poseLandmarks:frame})
    $('status').textContent=info.textContent='Разбор · '+Math.floor(10*i/video.duration)+'%'
   }
   if(token===session){
-   closeModel()
+   closeModel();finishReview()
    $('status').textContent=info.textContent='Готово · '+(mode==='auto'?totals():mode==='body'?historyPose.length+' измерений':'повторов '+rep.count)
   }
  }catch(e){if(token===session){await stop();info.textContent=e.message}}
