@@ -401,7 +401,7 @@ window.clearPoseLog=()=>{historyPose=[];lastSample=null;memory=[]}
 let clipURL,clipMirror
 window.endClip=()=>{
  if(!clipURL)return
- video.pause();video.removeAttribute('src');video.load()
+ video.pause();video.removeAttribute('src');video.load();video.autoplay=true
  URL.revokeObjectURL(clipURL);clipURL=null;window.clipActive=false
  $('mirror').checked=clipMirror;$('clipInfo').textContent=''
 }
@@ -411,49 +411,91 @@ function mediaEvent(event,token){
    clearTimeout(timer);video.removeEventListener(event,done);video.removeEventListener('error',fail)
   }
   function done(){finish();token===session?ok():bad(Error('Отменено'))}
-  function fail(){finish();bad(Error('Не удалось прочитать видео'))}
-  const timer=setTimeout(fail,15000)
+  function fail(){finish();bad(Error('Не удалось прочитать видео. Попробуй MP4 с кодеком H.264 в Safari.'))}
+  const timer=setTimeout(()=>{finish();bad(Error(event==='seeked'?'Не удалось перейти к следующему кадру. Попробуй короткий MP4.':'Первый кадр не открылся. Открой сайт в Safari и выбери видео из памяти телефона.'))},15000)
   video.addEventListener(event,done);video.addEventListener('error',fail)
  })
 }
 $('clip').onchange=()=>{
+ $('clipProgress').hidden=true
  $('clipInfo').textContent=$('clip').files?.length?'Файл выбран. Нажми «Разобрать видео» для запуска.':''
 }
 $('analyzeClip').onclick=async()=>{
  const file=$('clip').files?.[0],info=$('clipInfo')
  if(!file){info.textContent='Выбери файл с видео';return}
+ const button=$('analyzeClip'),bar=$('clipProgress')
+ if(button.disabled)return
+ button.disabled=true;$('clip').disabled=true
+ button.textContent='Открываю видео…'
+ info.textContent='Читаю первый кадр…'
+ bar.hidden=false;bar.removeAttribute('value')
+ let token
+ try{
  await stop()
+ token=session
+ info.textContent='Читаю первый кадр…'
  if(!['body','squat','push','auto'].includes(mode))setMode('auto')
  window.clearPoseLog();window.clipActive=true
- const token=++session
+ token=++session
  clipMirror=$('mirror').checked;$('mirror').checked=false
- try{
   clipURL=URL.createObjectURL(file)
   video.autoplay=false;video.preload='auto';video.muted=true;video.playsInline=true
-  const loaded=mediaEvent('loadeddata',token);video.src=clipURL;await loaded
+  const loaded=mediaEvent('loadeddata',token);video.classList.add('live')
+  video.src=clipURL
+  video.load()
+  // Encourage mobile decoders to deliver a first frame even with restricted preload.
+  video.play()?.catch(()=>{})
+  await loaded
+  if(token!==session)return
+  video.pause()
   if(!Number.isFinite(video.duration)||!video.videoWidth)throw Error('Нужен файл с известной длительностью')
   running=true;demo=false;started=performance.now();ui(true);$('flip').disabled=true
   video.classList.add('live');$('camera').textContent='Закрыть видео'
   $('status').textContent=info.textContent='Загрузка модели позы…'
-  const base=cdns[0];await loadHolistic(base)
+  button.textContent='Загружаю модель…'
+  let base=cdns[0]
+  try{await loadHolistic(base)}catch(err){
+   if(token!==session)return
+   info.textContent='Пробую запасной сервер…'
+   base=cdns[1];await loadHolistic(base)
+  }
   if(token!==session)return
   const active=model=new window.Holistic({locateFile:f=>base+f})
   active.setOptions({modelComplexity:1,smoothLandmarks:true,minDetectionConfidence:.42,minTrackingConfidence:.4})
-  let frame,world
+  let frame,world,detected=0
+  button.textContent="Анализирую первый кадр…"
   active.onResults(r=>{frame=r.poseLandmarks;world=poseWorld(r)})
   for(let i=0;i<video.duration*10&&token===session;i++){
    if(i){const sought=mediaEvent('seeked',token);video.currentTime=i/10;await sought}
    frame=null
    await timeout(active.send({image:video}),30000,'Модель не ответила')
    if(token!==session)return
+   if(frame?.length)detected++
    if(frame?.length)stableTracks.poseLandmarks={points:frame,raw:frame,world,at:i*100}
    else delete stableTracks.poseLandmarks
    draw({poseLandmarks:frame})
-   $('status').textContent=info.textContent='Разбор · '+Math.floor(10*i/video.duration)+'%'
+   bar.value=Math.min(99,Math.floor(10*(i+1)/video.duration))
+   button.textContent='Разбор · '+bar.value+'%'
+   info.textContent=$('status').textContent='Кадр '+(i+1)+' из '+Math.ceil(video.duration*10)+' · с позой '+detected
   }
   if(token===session){
-   closeModel();finishReview()
+   closeModel();finishReview();bar.value=100
+   if(!detected){
+    info.textContent=$('status').textContent='Видео обработано. Человек не найден. Попробуй ролик, где тело видно целиком.'
+    return
+   }
    $('status').textContent=info.textContent='Готово · '+(mode==='auto'?totals()+' · '+positionText():mode==='body'?historyPose.length+' измерений':'повторов '+rep.count)
   }
- }catch(e){if(token===session){await stop();info.textContent=e.message}}
+ }catch(e){
+  if(token==null||token===session){
+   try{await stop()}catch{}
+   bar.hidden=true
+   info.textContent='Разбор остановлен. '+(e?.message||'Обнови страницу в Safari и попробуй снова.')
+  }
+ }finally{
+  button.disabled=false;$('clip').disabled=false
+  button.textContent='Разобрать видео'
+  if(!window.clipActive)bar.hidden=true
+ }
+
 }

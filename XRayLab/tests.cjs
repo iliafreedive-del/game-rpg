@@ -296,3 +296,24 @@ test('frontal squat with wrists near ankles and nearly straight projected knees'
  assert.equal(h.evalIn('workout.push'),0)
  assert.equal(h.evalIn('workout.positions.reach.count'),1)
 })
+test('video selection and missing file provide feedback',async()=>{
+ const h=visionHarness(),e=h.elements
+ await e.analyzeClip.onclick()
+ assert.match(e.clipInfo.textContent,/Выбери файл/)
+ e.clip.files=[{}]
+ e.clip.onchange()
+ assert.match(e.clipInfo.textContent,/Файл выбран/)
+})
+test('clip button reports startup and recovers after failure',async()=>{
+ const h=visionHarness(),e=h.elements
+ e.clip.files=[{}]
+ e.clipProgress.removeAttribute=()=>{}
+ h.evalIn('stop=async()=>{throw Error("startup failed")}')
+ const pending=e.analyzeClip.onclick()
+ assert.equal(e.analyzeClip.disabled,true)
+ assert.match(e.analyzeClip.textContent,/Открываю/)
+ await pending
+ assert.match(e.clipInfo.textContent,/startup failed/)
+ assert.equal(e.analyzeClip.disabled,false)
+ assert.equal(e.clip.disabled,false)
+})
