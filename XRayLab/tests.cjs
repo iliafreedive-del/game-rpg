@@ -346,3 +346,11 @@ test('cars link selects rear camera without starting pose detection',async()=>{
  assert.equal(h.elements.carsHUD.hidden,true)
  assert.equal(h.evalIn('trackingActive'),true)
 })
+test('transport monitor resets and never counts a render as inference',()=>{
+ const h=visionHarness()
+ h.evalIn("selectCars();demo=true;sceneVision.draw();sceneVision.draw()")
+ assert.equal(h.elements.viewTools.hidden,false)
+ assert.match(h.elements.inference.textContent,/Жду первый кадр/)
+ h.evalIn("setMode('body')")
+ assert.equal(h.elements.viewTools.hidden,true)
+})
