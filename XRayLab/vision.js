@@ -207,7 +207,7 @@ $('spaceCSV').onclick=()=>{
 function detectPositions(p,t){
  const ids=[11,12,13,14,15,16,23,24,25,26,27,28]
  const both=fn=>[0,1].every(s=>fn(...ids.filter(i=>i%2===1).map(i=>p[i+s])))
- const ready=both((a,e,w,h,k,f)=>a&&h&&k&&f&&f.y>k.y&&k.y>h.y&&f.y-h.y>.11*H&&a.y<k.y)
+ const ready=both((a,e,w,h,k,f)=>a&&h&&k&&f&&f.y>k.y&&k.y>h.y&&f.y-h.y>.06*H&&a.y<k.y)
  const tests={
   reach:(a,e,w,h,k,f)=>w&&w.y>k.y-.22*(f.y-h.y)&&h.y-a.y>.8*(f.y-h.y),
   high:(a,e,w,h,k,f)=>a.y<h.y&&e&&e.y<a.y-.16*(f.y-h.y)&&(!w||w.y<a.y),
@@ -290,7 +290,7 @@ function analyzePose(raw,t,kind){
   const gap=(i,j)=>(p[i].y+p[i+1].y-p[j].y-p[j+1].y)/2
   const torso=gap(23,11),ratio=gap(27,23)/torso
   if(t-workout.standingAt>4500)delete workout.baseline
-  if(torso>.12*H&&gap(25,23)>0&&gap(27,25)>0&&Math.abs(p[11].x-p[12].x)>.40*torso){
+  if(torso>.065*H&&gap(25,23)>0&&gap(27,25)>0&&Math.abs(p[11].x-p[12].x)>.40*torso){
    if(ratio>1.3&&ratio<2.1&&angles.slice(2).every(a=>a>138)){
     workout.baseline=workout.baseline ? .9*workout.baseline+.1*ratio:ratio
     workout.standingAt=t
@@ -306,8 +306,8 @@ function analyzePose(raw,t,kind){
    if(!a||!h)continue
    const arm=e&&w?d(a,e)+d(e,w):0
    const gap=h.y-a.y
-   if(!(workout.baseline&&f&&gap>.15*H&&f.y>h.y+.1*H)&&arm>0&&gap<.72*arm&&gap>-.75*arm&&w.y>h.y+.10*arm&&(!f||f.y<w.y+.45*arm))votes.push('push')
-   else if(f&&gap>.45*d(a,h)&&f.y>h.y&&(workout.baseline&&gap>.15*H||compressed||!w||w.y<f.y-.2*d(a,h)))votes.push('squat')
+   if(!(workout.baseline&&p[25+i]&&f&&gap>.065*H&&f.y>h.y+.05*H)&&arm>0&&gap<.72*arm&&gap>-.75*arm&&w.y>h.y+.10*arm&&(!f||f.y<w.y+.45*arm))votes.push('push')
+   else if(f&&gap>.45*d(a,h)&&f.y>h.y&&(workout.baseline&&gap>.065*H||compressed||!w||w.y<f.y-.2*d(a,h)))votes.push('squat')
   }
   if(!votes.length||votes[0]!==votes.at(-1))return angles
   kind=votes[0]
