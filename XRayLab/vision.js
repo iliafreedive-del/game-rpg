@@ -107,18 +107,39 @@ const sceneVision=(()=>{
  return {draw,reset,decode}
 })()
 
-let rep={}
-window.resetVision=()=>{sceneVision.reset();rep={count:0}}
+let rep={},workout
+function resetWorkout(){
+ rep={count:0}
+ workout={push:0,squat:0,events:[]}
+ $('workout').hidden=true;$('eventLog').hidden=true
+}
+function totals(){
+ return 'Приседания · '+workout.squat+'   Отжимания · '+workout.push
+}
+window.resetVision=()=>{sceneVision.reset();resetWorkout()}
 window.resetVision()
 function sampleRep(angle,t,side){
  if(rep.time===t)return
- if(t-rep.time>550||side!==rep.side)rep={count:rep.count,side}
+ if(t<rep.time||t-rep.time>550||side!==rep.side)rep={count:rep.count,side}
  rep.time=t
  const phase=angle>138?'up':angle<115?'down':'mid'
+ if(rep.phase==='up'&&phase!=='up'&&rep.start==null)rep.start=t
+ if(rep.start!=null){
+  rep.minimum=Math.min(rep.minimum??180,angle)
+  if(t-rep.start>10000){rep={count:rep.count,side,time:t};return}
+ }
  if(rep.pending!==phase){rep.pending=phase;rep.since=t;return}
  if(t-rep.since<70||phase==='mid')return
  if(phase==='up'){
-  if(rep.phase==='down'&&t-rep.downAt>180)rep.count++
+  if(rep.phase==='down'&&t-rep.downAt>180){
+   rep.count++
+   if(side==='push'||side==='squat'){
+    workout[side]++
+    $('eventLog').hidden=false
+    workout.events.push({kind:side,start_ms:rep.start,down_confirmed_ms:rep.downAt,end_ms:t,min_angle:Math.round(rep.minimum),duration_ms:t-rep.start})
+   }
+  }
+  rep.minimum=rep.start=null
   rep.phase='up'
  }else if(rep.phase==='up'){rep.phase='down';rep.downAt=t}
 }
@@ -135,6 +156,19 @@ function analyzePose(raw,t,kind){
  const p=raw.map(v=>v&&(v.visibility??1)>=.38?xy(v):null)
  const angles=[11,12,23,24].map(i=>joint(p,i))
  if(kind==='body')return angles
+ if(kind==='auto'){
+  const votes=[]
+  for(let i=0;i<2;i++){
+   const a=p[11+i],h=p[23+i],e=p[13+i],w=p[15+i],f=p[27+i]
+   if(!a||!h)continue
+   const arm=e&&w?d(a,e)+d(e,w):0
+   const gap=h.y-a.y
+   if(arm>0&&gap<.72*arm&&gap>-.75*arm&&w.y>h.y+.10*arm&&(!f||f.y<w.y+.45*arm))votes.push('push')
+   else if(f&&gap>.45*d(a,h)&&f.y>h.y&&(!w||w.y<f.y-.2*d(a,h)))votes.push('squat')
+  }
+  if(!votes.length||votes[0]!==votes.at(-1))return angles
+  kind=votes[0]
+ }
  const push=kind==='push',scores=[]
  for(let s=0;s<2;s++){
   const a=p[11+s],w=p[15+s],h=p[23+s],k=p[25+s],f=p[27+s]
@@ -156,13 +190,13 @@ function analyzePose(raw,t,kind){
 function drawSport(r){
  const track=stableTracks.poseLandmarks,t=track?.at,p=r.poseLandmarks,info=$('sportInfo')
  const valid=p&&Number.isFinite(t)&&(window.clipActive||performance.now()-t<350)
- let label=mode==='body'?'Всё тело':'Повторов · '+rep.count
+ let label=mode==='auto'?totals():mode==='body'?'Всё тело':'Повторов · '+rep.count
  ctx.save()
  if(valid){
   if(lastSample!==t){
    lastSample=t
    const raw=track.raw||p,angles=analyzePose(raw,t,mode)
-   historyPose.push({t,mode,count:rep.count,angles,points:raw.map(v=>[v.x,v.y,v.z??null,v.visibility??null])})
+   historyPose.push({t,mode,push:workout.push,squat:workout.squat,count:rep.count,angles,points:raw.map(v=>[v.x,v.y,v.z??null,v.visibility??null])})
    if(historyPose.length>1500)historyPose.shift()
   }
   const visible=i=>p[i]&&(p[i].visibility??1)>.32
@@ -184,15 +218,32 @@ function drawSport(r){
    ctx.fillStyle='#06121dcc';ctx.fillRect(x,y-15,42,19);ctx.fillStyle='white';ctx.fillText(Math.round(n)+'°',x+2,y)
   })
   label=mode==='body'?'Точки · '+p.filter((_,i)=>visible(i)).length+'/33':'Повторов · '+rep.count
-  if(mode!=='body')label+=t-rep.time>350||!rep.time?' · Нужна поза':rep.phase==='down'?' · Вверх':rep.phase==='up'?' · Вниз':' · Старт'
- }else label+=' · Поиск позы'
- ctx.fillStyle='#06121de0';ctx.fillRect(10,10,265,36);ctx.fillStyle='white';ctx.font='bold 17px sans-serif'
- ctx.fillText(label,18,34);ctx.restore();info.textContent=label
+  if(mode==='auto'){
+   label=totals()
+  }else if(mode!=='body')label+=t-rep.time>350||!rep.time?' · Нужна поза':rep.phase==='down'?' · Вверх':rep.phase==='up'?' · Вниз':' · Старт'
+ }else if(mode!=='auto')label+=' · Поиск позы'
+ if(['auto','squat','push'].includes(mode)){
+  const event=workout.events.at(-1)
+  const active=valid&&t-rep.time<350
+  const hint=active?(rep.side==='push'?'Упор на руках':'На ногах'):'Поиск позы'
+  $('workout').hidden=false
+  $('workout').textContent=hint+' · '+totals()+(event?' · Последний повтор '+(event.duration_ms/1000).toFixed(1)+' с · минимум '+event.min_angle+'°':'')
+ }
+ ctx.fillStyle='#06121de0';ctx.fillRect(10,10,Math.min(W-20,330),36);ctx.fillStyle='white';ctx.font='bold 17px sans-serif'
+ ctx.fillText(label,18,34,W-36);ctx.restore();info.textContent=label
 }
-$('zeroRep').onclick=()=>{rep={count:0};historyPose=[];lastSample=null}
+$('zeroRep').onclick=()=>{resetWorkout();historyPose=[];lastSample=null}
+$('eventLog').onclick=()=>{
+ if(!workout.events.length)return
+ const fields=['kind','start_ms','down_confirmed_ms','end_ms','min_angle','duration_ms']
+ const data=[fields.join(','),...workout.events.map(e=>fields.map(k=>e[k]).join(','))].join('\n')
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([data],{type:'text/csv'}))
+ a.download='workout.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
 function exportPose(csv){
  if(!historyPose.length){$('status').textContent='Сначала включи режим тела или упражнения';return}
- const data=csv?['time_ms,mode,count,point,x,y,z,visibility,left_elbow,right_elbow,left_knee,right_knee',...historyPose.flatMap(f=>f.points.map((p,i)=>[f.t,f.mode,f.count,i,...p,...f.angles].join(',')))].join('\n'):JSON.stringify(historyPose)
+ const data=csv?['time_ms,mode,count,push,squat,point,x,y,z,visibility,left_elbow,right_elbow,left_knee,right_knee',...historyPose.flatMap(f=>f.points.map((p,i)=>[f.t,f.mode,f.count,f.push,f.squat,i,...p,...f.angles].join(',')))].join('\n'):JSON.stringify(historyPose)
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:csv?'text/csv':'application/json'}));a.download='pose.'+(csv?'csv':'json');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
 }
 $('poseCSV').onclick=()=>exportPose(true)
@@ -221,7 +272,7 @@ $('analyzeClip').onclick=async()=>{
  const file=$('clip').files?.[0],info=$('clipInfo')
  if(!file){info.textContent='Выбери файл с видео';return}
  await stop()
- if(!['body','squat','push'].includes(mode))setMode('body')
+ if(!['body','squat','push','auto'].includes(mode))setMode('auto')
  window.clearPoseLog();window.clipActive=true
  const token=++session
  clipMirror=$('mirror').checked;$('mirror').checked=false
@@ -251,7 +302,7 @@ $('analyzeClip').onclick=async()=>{
   }
   if(token===session){
    closeModel()
-   $('status').textContent=info.textContent='Готово · '+(mode==='body'?historyPose.length+' измерений':'повторов '+rep.count)
+   $('status').textContent=info.textContent='Готово · '+(mode==='auto'?totals():mode==='body'?historyPose.length+' измерений':'повторов '+rep.count)
   }
  }catch(e){if(token===session){await stop();info.textContent=e.message}}
 }

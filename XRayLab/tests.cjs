@@ -184,3 +184,59 @@ test('clip export uses sample times, ignores duplicate renders and clears histor
  h.elements.zeroRep.onclick()
  assert.equal(h.evalIn('historyPose.length'),0)
 })
+test('auto mode counts a mixed set and exports its event log',()=>{
+ const h=visionHarness()
+ h.evalIn(`W=480;H=640;mode='auto';window.clipActive=true
+ function exercise(kind,t,low){
+ const points=Array.from({length:33},()=>({x:0,y:0,visibility:0}))
+ for(let s=0;s<2;s++){
+ const x=s?.65:.35,dx=s?.13:-.13
+ const coords=kind==='push'
+ ?[[11,x,low?.62:.4],[13,low?x+dx:x,low?.71:.6],[15,x,.8],[23,x,.54],[27,x,.74]]
+ :[[11,x,low?.4:.2],[15,x,.35],[23,x,low?.65:.45],[25,low?x+dx:x,low?.74:.67],[27,x,.87]]
+ for(const [i,x1,y] of coords)points[i+s]={x:x1,y,visibility:1}
+ }
+ stableTracks.poseLandmarks={at:t,raw:points};drawSport({poseLandmarks:points})
+ }
+ function set(k,t){[0,0,1,1,1,0,0].forEach((v,i)=>exercise(k,t+i*100,v))}
+ set('squat',0);set('push',800);set('push',1600)`)
+ assert.equal(h.evalIn('workout.squat'),1)
+ assert.equal(h.evalIn('workout.push'),2)
+ assert.equal(h.evalIn('workout.events.every(e=>e.duration_ms===400&&e.min_angle<115)'),true)
+ h.elements.eventLog.onclick()
+ assert.equal(h.downloads.length,1)
+ h.elements.zeroRep.onclick()
+ assert.equal(h.evalIn('workout.events.length'),0)
+ assert.equal(h.elements.eventLog.hidden,true)
+})
+test('loss, long holds and changing exercise halfway never complete a cycle',()=>{
+ const h=visionHarness()
+ h.evalIn(`function phase(a,t,k='push'){sampleRep(a,t,k);sampleRep(a,t+80,k)}
+ phase(170,0);phase(90,200);phase(175,500,'squat')
+ phase(90,700,'squat');phase(170,2000,'squat')
+ for(let i=0;i<30;i++)phase(90,2300+i*400,'squat')
+ phase(175,14400,'squat')`)
+ assert.equal(h.evalIn('rep.count'),0)
+})
+
+// Optional end-to-end replay of local hedin.py outputs. No personal data in Git.
+if(process.env.HEDIN_PUSH_LOG && process.env.HEDIN_SQUAT_LOG){
+ for(const mirror of [true,false])test('mixed workout replay, mirror='+mirror,()=>{
+  const h=visionHarness()
+  h.evalIn('W=480;H=640;mode="auto";window.clipActive=true')
+  h.elements.mirror.checked=mirror
+  let offset=0
+  for(const file of [process.env.HEDIN_PUSH_LOG,process.env.HEDIN_SQUAT_LOG]){
+   let last=0
+   for(const line of fs.readFileSync(file,'utf8').trim().split('\n')){
+    const {seconds,points}=JSON.parse(line)
+    last=Math.round(seconds*1000)
+    if(!points.length)continue
+    const raw=points.map(([x,y,z,visibility])=>({x,y,z,visibility}))
+    h.evalIn('stableTracks.poseLandmarks={at:'+(offset+last)+',raw:'+JSON.stringify(raw)+'};drawSport({poseLandmarks:stableTracks.poseLandmarks.raw})')
+   }
+   offset+=last+100
+  }
+  assert.equal(h.evalIn('workout.events.map(e=>e.kind).join(",")'),[...Array(7).fill('push'),...Array(5).fill('squat')].join(','))
+ })
+}
