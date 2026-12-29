@@ -156,3 +156,31 @@ test('repeat requires high low high, consistent side and fresh samples',()=>{
  assert.equal(h.evalIn('pair(90,900);pair(170,1200);rep.count'),1)
  assert.equal(h.evalIn('pair(90,1500);pair(170,2500);pair(90,2800);pair(170,3100,1);rep.count'),1)
 })
+test('front pushup tracks both arms without visible feet and keeps count through loss',()=>{
+ const h=visionHarness()
+ h.evalIn(`W=480;H=640;mode='push';window.clipActive=true
+ function pose(t,down){
+ const p=Array.from({length:33},()=>({x:0,y:0,visibility:0}))
+ for(let s=0;s<2;s++){
+ const x=s?.65:.35
+ p[11+s]={x,y:down?.62:.4,visibility:1}
+ p[13+s]={x:down?x+(s?.13:-.13):x,y:down?.71:.6,visibility:1}
+ p[15+s]={x,y:.8,visibility:1}
+ p[23+s]={x,y:.54,visibility:1}
+ }
+ stableTracks.poseLandmarks={at:t,raw:p};drawSport({poseLandmarks:p})
+ }
+ pose(100);pose(200);pose(400,true);pose(500,true);pose(800);pose(900);drawSport({})`)
+ assert.equal(h.evalIn('rep.count'),1)
+ assert.match(h.elements.sportInfo.textContent,/1/)
+})
+test('clip export uses sample times, ignores duplicate renders and clears history',()=>{
+ const h=visionHarness()
+ h.evalIn("window.clipActive=true;mode='body';const raw=Array.from({length:33},()=>({x:.5,y:.5,visibility:1}));stableTracks.poseLandmarks={at:200,raw};drawSport({poseLandmarks:raw});drawSport({poseLandmarks:raw})")
+ assert.equal(h.evalIn('historyPose.length'),1)
+ assert.equal(h.evalIn('historyPose[0].t'),200)
+ h.elements.poseCSV.onclick();h.elements.poseJSON.onclick()
+ assert.equal(h.downloads.length,2)
+ h.elements.zeroRep.onclick()
+ assert.equal(h.evalIn('historyPose.length'),0)
+})

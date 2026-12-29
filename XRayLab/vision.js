@@ -114,7 +114,7 @@ function sampleRep(angle,t,side){
  if(rep.time===t)return
  if(t-rep.time>550||side!==rep.side)rep={count:rep.count,side}
  rep.time=t
- const phase=angle>155?'up':angle<105?'down':'mid'
+ const phase=angle>138?'up':angle<115?'down':'mid'
  if(rep.pending!==phase){rep.pending=phase;rep.since=t;return}
  if(t-rep.since<70||phase==='mid')return
  if(phase==='up'){
@@ -122,24 +122,136 @@ function sampleRep(angle,t,side){
   rep.phase='up'
  }else if(rep.phase==='up'){rep.phase='down';rep.downAt=t}
 }
-function drawSport(r){
- const p=r.poseLandmarks,t=stableTracks.poseLandmarks?.at,info=$('sportInfo'),push=mode==='push'
- const missing=()=>{info.textContent='Повторов · '+rep.count+' — покажи тело целиком сбоку'}
- if(!p||!Number.isFinite(t)||performance.now()-t>350)return missing()
- const indices=push?[11,13,15,23,27]:[23,25,27,11]
- const quality=s=>Math.min(...indices.map(i=>p[i+s]?.visibility??0))
- const side=quality(rep.side??0)>.6?(rep.side??0):Number(quality(1)>quality(0))
- if(quality(side)<.55)return missing()
- const [a,b,c,other,end]=indices.map(i=>pt(p,i+side))
- const shoulder=push?a:other,ankle=push?end:c
- if(push?Math.abs(ankle.x-shoulder.x)<1.2*Math.abs(ankle.y-shoulder.y):ankle.y<=shoulder.y)return missing()
+const links=[[0,1,2,3,7],[0,4,5,6,8],[9,10],[11,12,24,23,11],[11,13,15,17,19,15,21],[12,14,16,18,20,16,22],[23,25,27,29,31,27],[24,26,28,30,32,28]]
+let historyPose=[],lastSample
+function joint(p,i){
+ const [a,b,c]=[i,i+2,i+4].map(k=>p[k])
+ if(!a||!b||!c)return null
  const len=d(a,b)*d(b,c)
- if(len<.001*W*H)return missing()
- const angle=Math.acos(clamp(((a.x-b.x)*(c.x-b.x)+(a.y-b.y)*(c.y-b.y))/len,-1,1))*180/Math.PI
- sampleRep(angle,t,side)
- ctx.save();ctx.strokeStyle='#59ffcc';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineTo(c.x,c.y);ctx.stroke()
- ctx.fillStyle='#06121de0';ctx.fillRect(10,10,205,36);ctx.fillStyle='white';ctx.font='bold 17px sans-serif'
- const label='Повторов · '+rep.count+'   '+Math.round(angle)+'°'
- ctx.fillText(label,18,34);ctx.restore()
- info.textContent=label+' · '+(rep.phase==='down'?'Поднимись':rep.phase==='up'?'Опустись':'Начни с верхней позиции')
+ if(len<.0003*W*H)return null
+ return Math.acos(clamp(((a.x-b.x)*(c.x-b.x)+(a.y-b.y)*(c.y-b.y))/len,-1,1))*180/Math.PI
+}
+function analyzePose(raw,t,kind){
+ const p=raw.map(v=>v&&(v.visibility??1)>=.38?xy(v):null)
+ const angles=[11,12,23,24].map(i=>joint(p,i))
+ if(kind==='body')return angles
+ const push=kind==='push',scores=[]
+ for(let s=0;s<2;s++){
+  const a=p[11+s],w=p[15+s],h=p[23+s],k=p[25+s],f=p[27+s]
+  const angle=angles[s+(push?0:2)]
+  if(!a||!h||angle==null)continue
+  if(push){
+   const arm=d(a,p[13+s])+d(p[13+s],w)
+   if(w.y<=a.y+.12*arm||h.y-a.y>.78*arm||h.y<a.y-.75*arm)continue
+   if(k&&k.y>w.y+.3*arm)continue
+  }else if(!f||f.y<=h.y||a.y>=h.y||f.y<=k.y)continue
+  scores.push(angle)
+ }
+ if(scores.length){
+  const lo=Math.min(...scores),hi=Math.max(...scores)
+  sampleRep(lo<115?lo:hi,t,kind)
+ }
+ return angles
+}
+function drawSport(r){
+ const track=stableTracks.poseLandmarks,t=track?.at,p=r.poseLandmarks,info=$('sportInfo')
+ const valid=p&&Number.isFinite(t)&&(window.clipActive||performance.now()-t<350)
+ let label=mode==='body'?'Всё тело':'Повторов · '+rep.count
+ ctx.save()
+ if(valid){
+  if(lastSample!==t){
+   lastSample=t
+   const raw=track.raw||p,angles=analyzePose(raw,t,mode)
+   historyPose.push({t,mode,count:rep.count,angles,points:raw.map(v=>[v.x,v.y,v.z??null,v.visibility??null])})
+   if(historyPose.length>1500)historyPose.shift()
+  }
+  const visible=i=>p[i]&&(p[i].visibility??1)>.32
+  ctx.lineWidth=Math.max(2,W/250);ctx.strokeStyle='#52ffcf'
+  for(const chain of links)for(let j=1;j<chain.length;j++){
+   const i=chain[j-1],k=chain[j];if(!visible(i)||!visible(k))continue
+   const a=pt(p,i),b=pt(p,k);ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke()
+  }
+  p.forEach((v,i)=>{
+   if(!visible(i))return
+   const a=xy(v);ctx.fillStyle=v.visibility<.65?'#ffc24b':'#61ddff'
+   ctx.beginPath();ctx.arc(a.x,a.y,i<11?2:4,0,Math.PI*2);ctx.fill()
+  })
+  const angles=historyPose.at(-1)?.angles||[]
+  ctx.font='bold 14px sans-serif'
+  angles.forEach((n,j)=>{
+   const i=[13,14,25,26][j];if(n==null||!visible(i))return
+   const a=pt(p,i),x=clamp(a.x+(j%2?7:-47),0,W-42),y=clamp(a.y,20,H-4)
+   ctx.fillStyle='#06121dcc';ctx.fillRect(x,y-15,42,19);ctx.fillStyle='white';ctx.fillText(Math.round(n)+'°',x+2,y)
+  })
+  label=mode==='body'?'Точки · '+p.filter((_,i)=>visible(i)).length+'/33':'Повторов · '+rep.count
+  if(mode!=='body')label+=t-rep.time>350||!rep.time?' · Нужна поза':rep.phase==='down'?' · Вверх':rep.phase==='up'?' · Вниз':' · Старт'
+ }else label+=' · Поиск позы'
+ ctx.fillStyle='#06121de0';ctx.fillRect(10,10,265,36);ctx.fillStyle='white';ctx.font='bold 17px sans-serif'
+ ctx.fillText(label,18,34);ctx.restore();info.textContent=label
+}
+$('zeroRep').onclick=()=>{rep={count:0};historyPose=[];lastSample=null}
+function exportPose(csv){
+ if(!historyPose.length){$('status').textContent='Сначала включи режим тела или упражнения';return}
+ const data=csv?['time_ms,mode,count,point,x,y,z,visibility,left_elbow,right_elbow,left_knee,right_knee',...historyPose.flatMap(f=>f.points.map((p,i)=>[f.t,f.mode,f.count,i,...p,...f.angles].join(',')))].join('\n'):JSON.stringify(historyPose)
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:csv?'text/csv':'application/json'}));a.download='pose.'+(csv?'csv':'json');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+$('poseCSV').onclick=()=>exportPose(true)
+$('poseJSON').onclick=()=>exportPose(false)
+
+window.clearPoseLog=()=>{historyPose=[];lastSample=null}
+let clipURL,clipMirror
+window.endClip=()=>{
+ if(!clipURL)return
+ video.pause();video.removeAttribute('src');video.load()
+ URL.revokeObjectURL(clipURL);clipURL=null;window.clipActive=false
+ $('mirror').checked=clipMirror;$('clipInfo').textContent=''
+}
+function mediaEvent(event,token){
+ return new Promise((ok,bad)=>{
+  const finish=()=>{
+   clearTimeout(timer);video.removeEventListener(event,done);video.removeEventListener('error',fail)
+  }
+  function done(){finish();token===session?ok():bad(Error('Отменено'))}
+  function fail(){finish();bad(Error('Не удалось прочитать видео'))}
+  const timer=setTimeout(fail,15000)
+  video.addEventListener(event,done);video.addEventListener('error',fail)
+ })
+}
+$('analyzeClip').onclick=async()=>{
+ const file=$('clip').files?.[0],info=$('clipInfo')
+ if(!file){info.textContent='Выбери файл с видео';return}
+ await stop()
+ if(!['body','squat','push'].includes(mode))setMode('body')
+ window.clearPoseLog();window.clipActive=true
+ const token=++session
+ clipMirror=$('mirror').checked;$('mirror').checked=false
+ try{
+  clipURL=URL.createObjectURL(file)
+  video.autoplay=false;video.preload='auto';video.muted=true;video.playsInline=true
+  const loaded=mediaEvent('loadeddata',token);video.src=clipURL;await loaded
+  if(!Number.isFinite(video.duration)||!video.videoWidth)throw Error('Нужен файл с известной длительностью')
+  running=true;demo=false;started=performance.now();ui(true);$('flip').disabled=true
+  video.classList.add('live');$('camera').textContent='Закрыть видео'
+  $('status').textContent=info.textContent='Загрузка модели позы…'
+  const base=cdns[0];await loadHolistic(base)
+  if(token!==session)return
+  const active=model=new window.Holistic({locateFile:f=>base+f})
+  active.setOptions({modelComplexity:1,smoothLandmarks:true,minDetectionConfidence:.42,minTrackingConfidence:.4})
+  let frame
+  active.onResults(r=>{frame=r.poseLandmarks})
+  for(let i=0;i<video.duration*10&&token===session;i++){
+   if(i){const sought=mediaEvent('seeked',token);video.currentTime=i/10;await sought}
+   frame=null
+   await timeout(active.send({image:video}),30000,'Модель не ответила')
+   if(token!==session)return
+   if(frame?.length)stableTracks.poseLandmarks={points:frame,raw:frame,at:i*100}
+   else delete stableTracks.poseLandmarks
+   draw({poseLandmarks:frame})
+   $('status').textContent=info.textContent='Разбор · '+Math.floor(10*i/video.duration)+'%'
+  }
+  if(token===session){
+   closeModel()
+   $('status').textContent=info.textContent='Готово · '+(mode==='body'?historyPose.length+' измерений':'повторов '+rep.count)
+  }
+ }catch(e){if(token===session){await stop();info.textContent=e.message}}
 }
