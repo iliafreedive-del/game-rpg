@@ -205,7 +205,7 @@ const sceneVision=(()=>{
   }
  }
  async function backup(){
-  $('sceneInfo').textContent=$('status').textContent='Загружаю резервный детектор…'
+  $('carsHUD').textContent=$('sceneInfo').textContent=$('status').textContent='Загружаю резервный детектор…'
   async function script(path){
    for(const base of ['https://cdn.jsdelivr.net/npm/','https://unpkg.com/']){
     try{
@@ -239,7 +239,7 @@ const sceneVision=(()=>{
   const id=epoch;busy=true;last=now
   try{
    if(!model){
-    $('status').textContent=$('sceneInfo').textContent='Загружаю детектор машин…'
+    $('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Загружаю детектор машин…'
     try{model=await timeout(init(),18000,'YOLO')}
     catch{if(id!==epoch)return;model=await timeout(backup(),45000,'Резервная модель не загрузилась')}
    }
@@ -259,14 +259,15 @@ const sceneVision=(()=>{
    const task=traffic.update(layer,frame,file?video.currentTime:now/1000,file)
    if(file)await task
    if(id!==epoch)return
-   $('status').textContent=(model.detect?'Резерв · ':'YOLO · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
+   $('carsHUD').textContent=$('status').textContent=(model.detect?'Резерв · ':'YOLO · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
    $('sceneInfo').textContent='В кадре · '+layer.items.length+'   /   '+Math.round(stamp-last)+' мс'
-  }catch(e){if(id===epoch){failed=true;model=null;$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error("Не удалось запустить детектор транспорта. Проверь интернет.")}}
+  }catch(e){if(id===epoch){failed=true;model=null;$('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error("Не удалось запустить детектор транспорта. Проверь интернет.")}}
   finally{busy=false}
  }
  function draw(){
   if(demo){$('sceneInfo').textContent='Включи камеру для поиска объектов';return}
   ctx.save();ctx.fillStyle='#ffcb56';ctx.fillRect(0,H*Number($('gateLine').value)/100,W,3);ctx.restore()
+  if(layer&&!window.clipActive&&performance.now()-stamp>1200&&!failed)$('carsHUD').textContent='Обновляю кадр… Держи камеру неподвижно'
   if(!window.clipActive&&!busy&&!failed&&performance.now()-last>160&&video.readyState>=2)run(performance.now())
   if(!layer||(!window.clipActive&&performance.now()-stamp>1200))return
   const {items,mask,dx,dy,sw,sh}=layer,m=$('mirror').checked
@@ -702,3 +703,22 @@ $('analyzeClip').onclick=async()=>{
  }
 
 }
+
+const defaultTitle=$('introTitle').textContent,defaultText=$('introText').textContent
+window.updateCarsUI=()=>{
+ const active=mode==='objects'
+ $('cars').textContent=active?'Машины · перезапустить детектор':'Машины · включить распознавание'
+ $('carsHUD').hidden=!active
+ $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
+ $('introTitle').textContent=active?'Транспорт · 0.2.7':defaultTitle
+ $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
+ $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
+}
+function selectCars(){
+ if(window.clipActive){$('carsHUD').hidden=false;$('carsHUD').textContent='Сначала закрой видео';return}
+ if(!running){facing='environment';$('mirror').checked=false}
+ setMode('objects')
+}
+$('cars').onclick=selectCars
+if(window.location?.hash==='#cars')selectCars()
+window.addEventListener('hashchange',()=>{if(window.location?.hash==='#cars')selectCars()})
