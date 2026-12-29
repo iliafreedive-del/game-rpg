@@ -204,11 +204,41 @@ $('spaceCSV').onclick=()=>{
  a.download='angles3d.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
 }
 
+function detectPositions(p,t){
+ const ids=[11,12,13,14,15,16,23,24,25,26,27,28]
+ const both=fn=>[0,1].every(s=>fn(...ids.filter(i=>i%2===1).map(i=>p[i+s])))
+ const ready=both((a,e,w,h,k,f)=>a&&h&&k&&f&&f.y>k.y&&k.y>h.y&&f.y-h.y>.11*H&&a.y<k.y)
+ const tests={
+  reach:(a,e,w,h,k,f)=>w&&w.y>k.y-.22*(f.y-h.y)&&h.y-a.y>.8*(f.y-h.y),
+  high:(a,e,w,h,k,f)=>a.y<h.y&&e&&e.y<a.y-.16*(f.y-h.y)&&(!w||w.y<a.y),
+  wide:(a,e,w,h,k,f)=>w&&e&&a.y<h.y&&Math.abs(w.y-a.y)<.22*(f.y-h.y)&&
+   Math.abs(w.x-a.x)>.42*(f.y-h.y)&&(w.x-a.x)*(a.x-(p[11].x+p[12].x)/2)>0
+ }
+ for(const [key,test] of Object.entries(tests)){
+  const state=workout.positions[key]
+  if(!ready){state.since=null;continue}
+  const match=both(test)
+  if(match===state.on){state.since=null;continue}
+  if(state.since==null||t-state.last>400||t<state.last)state.since=t
+  state.last=t
+  if(t-state.since<(match?120:320))continue
+  state.on=match
+  if(match){
+   state.count++
+   workout.hits.push({kind:key,at_ms:state.since})
+  }
+  state.since=null
+ }
+}
+function positionText(){
+ const {reach,wide,high}=workout.positions
+ return 'Кисти у колен · '+reach.count+'   Руки в стороны · '+wide.count+'   Руки вверх · '+high.count
+}
 let rep={},workout
 function resetWorkout(){
  memory=[];displaySpace(null);$('reviewBar').hidden=true
  rep={count:0}
- workout={push:0,squat:0,events:[]}
+ workout={push:0,squat:0,events:[],hits:[],positions:Object.fromEntries(["reach","wide","high"].map(k=>[k,{count:0,on:false}]))}
  $('workout').hidden=true;$('eventLog').hidden=true
 }
 function totals(){
@@ -216,11 +246,11 @@ function totals(){
 }
 window.resetVision=()=>{sceneVision.reset();resetWorkout()}
 window.resetVision()
-function sampleRep(angle,t,side){
+function sampleRep(angle,t,side,compressed=false){
  if(rep.time===t)return
  if(t<rep.time||t-rep.time>550||side!==rep.side)rep={count:rep.count,side}
  rep.time=t
- const phase=angle>138?'up':angle<115?'down':'mid'
+ const phase=compressed?'down':angle>138?'up':angle<115?'down':'mid'
  if(rep.phase==='up'&&phase!=='up'&&rep.start==null)rep.start=t
  if(rep.start!=null){
   rep.minimum=Math.min(rep.minimum??180,angle)
@@ -254,15 +284,30 @@ function analyzePose(raw,t,kind){
  const p=raw.map(v=>v&&(v.visibility??1)>=.38?xy(v):null)
  const angles=[11,12,23,24].map(i=>joint(p,i))
  if(kind==='body')return angles
+ // Front view foreshortens thighs. Require both legs and a standing baseline.
+ let compressed=false
+ if([11,12,23,24,25,26,27,28].every(i=>p[i])){
+  const gap=(i,j)=>(p[i].y+p[i+1].y-p[j].y-p[j+1].y)/2
+  const torso=gap(23,11),ratio=gap(27,23)/torso
+  if(t-workout.standingAt>4500)delete workout.baseline
+  if(torso>.12*H&&gap(25,23)>0&&gap(27,25)>0&&Math.abs(p[11].x-p[12].x)>.40*torso){
+   if(ratio>1.3&&ratio<2.1&&angles.slice(2).every(a=>a>138)){
+    workout.baseline=workout.baseline ? .9*workout.baseline+.1*ratio:ratio
+    workout.standingAt=t
+   }
+   compressed=ratio<.75*workout.baseline&&gap(25,23)<.72*torso
+  }
+ }
  if(kind==='auto'){
+  detectPositions(p,t)
   const votes=[]
   for(let i=0;i<2;i++){
    const a=p[11+i],h=p[23+i],e=p[13+i],w=p[15+i],f=p[27+i]
    if(!a||!h)continue
    const arm=e&&w?d(a,e)+d(e,w):0
    const gap=h.y-a.y
-   if(arm>0&&gap<.72*arm&&gap>-.75*arm&&w.y>h.y+.10*arm&&(!f||f.y<w.y+.45*arm))votes.push('push')
-   else if(f&&gap>.45*d(a,h)&&f.y>h.y&&(!w||w.y<f.y-.2*d(a,h)))votes.push('squat')
+   if(!(workout.baseline&&f&&gap>.15*H&&f.y>h.y+.1*H)&&arm>0&&gap<.72*arm&&gap>-.75*arm&&w.y>h.y+.10*arm&&(!f||f.y<w.y+.45*arm))votes.push('push')
+   else if(f&&gap>.45*d(a,h)&&f.y>h.y&&(workout.baseline&&gap>.15*H||compressed||!w||w.y<f.y-.2*d(a,h)))votes.push('squat')
   }
   if(!votes.length||votes[0]!==votes.at(-1))return angles
   kind=votes[0]
@@ -281,7 +326,7 @@ function analyzePose(raw,t,kind){
  }
  if(scores.length){
   const lo=Math.min(...scores),hi=Math.max(...scores)
-  sampleRep(lo<115?lo:hi,t,kind)
+  sampleRep(lo<115?lo:hi,t,kind,!push&&compressed)
  }
  return angles
 }
@@ -297,7 +342,7 @@ function drawSport(r){
    const spatial=spatialPose(raw,track.world,t,historyPose.at(-1))
    const {points:overlay,estimated}=forecast(raw,t)
    track.overlay=overlay
-   historyPose.push({t,mode,spatial,estimated,push:workout.push,squat:workout.squat,count:rep.count,angles,points:raw.map(v=>[v.x,v.y,v.z??null,v.visibility??null])})
+   historyPose.push({t,mode,positions:workout.hits.filter(e=>e.at_ms<=t&&e.confirmed==null).map(e=>{e.confirmed=t;return {...e}}),spatial,estimated,push:workout.push,squat:workout.squat,count:rep.count,angles,points:raw.map(v=>[v.x,v.y,v.z??null,v.visibility??null])})
    displaySpace(historyPose.at(-1))
    if(historyPose.length>1500)historyPose.shift()
   }
@@ -330,7 +375,7 @@ function drawSport(r){
   const active=valid&&t-rep.time<350
   const hint=active?(rep.side==='push'?'Упор на руках':'На ногах'):'Поиск позы'
   $('workout').hidden=false
-  $('workout').textContent=hint+' · '+totals()+(event?' · Последний повтор '+(event.duration_ms/1000).toFixed(1)+' с · минимум '+event.min_angle+'°':'')
+  $('workout').textContent=(mode==='auto'?positionText()+' · ':'')+hint+' · '+totals()+(event?' · Последний повтор '+(event.duration_ms/1000).toFixed(1)+' с · минимум '+event.min_angle+'°':'')
  }
  ctx.fillStyle='#06121de0';ctx.fillRect(10,10,Math.min(W-20,330),36);ctx.fillStyle='white';ctx.font='bold 17px sans-serif'
  ctx.fillText(label,18,34,W-36);ctx.restore();info.textContent=label
@@ -371,6 +416,9 @@ function mediaEvent(event,token){
   video.addEventListener(event,done);video.addEventListener('error',fail)
  })
 }
+$('clip').onchange=()=>{
+ $('clipInfo').textContent=$('clip').files?.length?'Файл выбран. Нажми «Разобрать видео» для запуска.':''
+}
 $('analyzeClip').onclick=async()=>{
  const file=$('clip').files?.[0],info=$('clipInfo')
  if(!file){info.textContent='Выбери файл с видео';return}
@@ -405,7 +453,7 @@ $('analyzeClip').onclick=async()=>{
   }
   if(token===session){
    closeModel();finishReview()
-   $('status').textContent=info.textContent='Готово · '+(mode==='auto'?totals():mode==='body'?historyPose.length+' измерений':'повторов '+rep.count)
+   $('status').textContent=info.textContent='Готово · '+(mode==='auto'?totals()+' · '+positionText():mode==='body'?historyPose.length+' измерений':'повторов '+rep.count)
   }
  }catch(e){if(token===session){await stop();info.textContent=e.message}}
 }

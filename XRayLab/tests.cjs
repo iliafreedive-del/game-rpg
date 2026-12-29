@@ -279,3 +279,20 @@ test('clip review scrubs recorded 3D samples without changing count',()=>{
  h.elements.zeroRep.onclick()
  assert.equal(h.elements.reviewBar.hidden,true)
 })
+test('frontal squat with wrists near ankles and nearly straight projected knees',()=>{
+ const h=visionHarness()
+ h.evalIn(`W=480;H=640;mode='auto'
+ function frontal(t,low){
+ const p=Array(33).fill(null)
+ for(const i of [0,1]){
+ const x=i?.60:.40
+ for(const [j,y] of [[11,low?.49:.25],[13,low?.64:.38],[15,low?.79:.51],[23,low?.69:.48],[25,low?.78:.67],[27,.84]])p[j+i]={x,y,visibility:1}
+ }
+ analyzePose(p,t,mode)
+ }
+ `)
+ h.evalIn('[0,0,0,1,1,1,1,1,0,0,0].forEach((v,i)=>frontal(i*100,v))')
+ assert.equal(h.evalIn('workout.squat'),1)
+ assert.equal(h.evalIn('workout.push'),0)
+ assert.equal(h.evalIn('workout.positions.reach.count'),1)
+})
