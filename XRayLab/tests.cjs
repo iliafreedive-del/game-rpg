@@ -317,3 +317,18 @@ test('clip button reports startup and recovers after failure',async()=>{
  assert.equal(e.analyzeClip.disabled,false)
  assert.equal(e.clip.disabled,false)
 })
+test('gate counts crossings in both directions, ignores jitter and lost tracks',()=>{
+ const h=visionHarness()
+ h.evalIn('const car={id:1,k:2};[.2,.49,.51,.6,.62,.48,.32].forEach((y,i)=>traffic.observe(car,y,i,i));traffic.observe(car,.7,10,10)')
+ assert.match(h.evalIn('traffic.summary()'),/Проездов 2 · вниз 1 · вверх 1/)
+ h.elements.gateReset.onclick()
+ assert.match(h.evalIn('traffic.summary()'),/Проездов 0/)
+})
+test('plate requires agreement and retroactively updates crossing',()=>{
+ const h=visionHarness()
+ h.evalIn('const a={id:2,k:7},s=traffic.observe(a,.3,1,1);traffic.observe(a,.7,2,2);const v=traffic.normalize("A123 BC 124");traffic.vote(s,v)')
+ assert.match(h.elements.gateList.textContent,/не прочитан/)
+ h.evalIn('traffic.vote(s,v)')
+ assert.match(h.elements.gateList.textContent,/А123ВС124/)
+ assert.equal(h.evalIn('traffic.normalize("INVALID")'),'')
+})

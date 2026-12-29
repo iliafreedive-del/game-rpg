@@ -1,10 +1,142 @@
 'use strict';
+const traffic=(()=>{
+ const types={2:'Авто',3:'Мотоцикл',5:'Автобус',7:'Грузовик'}
+ let states=new Map(),events=[],generation=0,worker,reading=false,err=false
+ function normalize(text){
+  const s=text.toUpperCase().replace(/[^A-Z0-9]/g,'')
+  const m=s.match(/^([ABEKMHOPCTYX])([0-9O]{3})([ABEKMHOPCTYX]{2})([0-9O]{2,3})(?:RUS)?$/)
+  if(!m)return ''
+  return (m[1]+m[2].replaceAll('O','0')+m[3]+m[4].replaceAll('O','0')).replace(/[A-Z]/g,c=>'АВЕКМНОРСТУХ'['ABEKMHOPCTYX'.indexOf(c)])
+ }
+ function summary(){
+  const down=events.filter(e=>e.direction==='Вниз').length
+  return 'Проездов '+events.length+' · вниз '+down+' · вверх '+(events.length-down)
+ }
+ function show(){
+  $('gateCount').textContent=summary()
+  $('gateList').textContent=events.slice(-8).reverse().map(e=>[e.time,e.direction,e.type,e.plate||'не прочитан'].join(' · ')).join('\n')
+  $('gateCSV').disabled=!events.length
+ }
+ function reset(){generation++;states.clear();events=[];err=false;show();$('gateStatus').textContent=''}
+ function observe(a,y,t,time){
+  let s=states.get(a.id)
+  if(!s||t-s.t>2){s={votes:new Map(),plate:'',rows:[]};states.set(a.id,s)}
+  s.t=t
+  const offset=y-(Number($('gateLine').value)||50)/100
+  const side=Math.abs(offset)<.025?0:Math.sign(offset)
+  if(side&&s.side&&side!==s.side){
+   const row={time,direction:side>0?'Вниз':'Вверх',type:types[a.k],id:a.id,plate:s.plate}
+   events.push(row);s.rows.push(row);show()
+  }
+  if(side)s.side=side
+  return s
+ }
+ function vote(s,value){
+  if(!value)return
+  const count=(s.votes.get(value)||0)+1;s.votes.set(value,count)
+  const best=[...s.votes].sort((a,b)=>b[1]-a[1])
+  s.plate=best[0][1]>=2&&best[0][1]>(best[1]?.[1]||0)?best[0][0]:''
+  for(const row of s.rows)row.plate=s.plate
+  show()
+ }
+ async function init(){
+  if(!window.Tesseract)await new Promise((ok,bad)=>{
+   const script=document.createElement('script')
+   script.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js'
+   script.onload=ok;script.onerror=bad;document.head.appendChild(script)
+  })
+  const w=await Tesseract.createWorker('eng',1)
+  await w.setParameters({tessedit_char_whitelist:'ABEKMHOPCTYX0123456789',tessedit_pageseg_mode:'11'})
+  return w
+ }
+ // Locate a bright, elongated plate before single-line recognition.
+ function cropPlate(c){
+  const g=c.getContext('2d'),w=c.width,h=c.height,data=g.getImageData(0,0,w,h).data
+  let best=0,box
+  for(let y=0;y<h;y+=2){
+   let start=-1
+   for(let x=0;x<=w;x++){
+    if(x<w&&data[(y*w+x)*4+1]>175){if(start<0)start=x;continue}
+    const len=x-start
+    if(start>=0&&len>best&&len>w*.14&&len<w*.9){
+     best=len;box=[start,y]
+    }
+    start=-1
+   }
+  }
+  if(!box)return c
+  const [x,y]=box
+  let top=y,bottom=y
+  const bright=j=>{
+   let count=0
+   for(let i=x;i<x+best;i+=3)if(data[(j*w+i)*4+1]>145)count++
+   return count>best*.13
+  }
+  while(top>0&&bright(top-1))top--
+  while(bottom<h-1&&bright(bottom+1))bottom++
+  if(best/(bottom-top)<2.6||best/(bottom-top)>7)return c
+  const out=document.createElement('canvas')
+  out.width=best+24;out.height=bottom-top+24
+  const ctx=out.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,out.width,out.height)
+  ctx.drawImage(c,x,top,best,bottom-top,12,12,best,bottom-top)
+  return out
+ }
+ async function read(c,s,gen){
+  reading=true
+  try{
+   $('gateStatus').textContent='Читаю номера…'
+   worker??=timeout(init(),30000,'OCR')
+   const w=await worker
+   const input=cropPlate(c)
+   await w.setParameters({tessedit_pageseg_mode:input===c?'11':'7'})
+   const {data}=await timeout(w.recognize(input),12000,'OCR')
+   if(gen!==generation)return
+   const plate=data.text.split('\n').map(normalize).find(Boolean)
+   vote(s,plate)
+   $('gateStatus').textContent=s.plate?'Номер · '+s.plate:plate?'Проверяю второй кадр…':'Нет уверенного чтения'
+  }catch(error){console.warn(error)
+   worker=null
+   if(gen===generation){err=true;$('gateStatus').textContent='Чтение номеров недоступно. Подсчёт продолжается.'}
+  }finally{reading=false}
+ }
+ function update(layer,source,t,file){
+  const {items,dx,dy,sw,sh}=layer
+
+  for(const [id,s] of states)if(t-s.t>2)states.delete(id)
+  const cars=[]
+  $("gateNow").textContent="Транспорт в кадре · "+items.filter(a=>types[a.k]).length
+  for(const a of items){
+   if(!types[a.k])continue
+   const y=((a.y+a.b)/2-dy)/sh
+   const s=observe(a,y,t,file?t.toFixed(2)+' с':new Date().toLocaleString('ru-RU'))
+   const width=(a.r-a.x)/sw*source.width,height=(a.b-a.y)/sh*source.height
+   if(width>=140&&height>=60&&!s.plate&&t-(s.last??-10)>.22)cars.push({a,s,width,height})
+  }
+  if(!cars.length||reading||err||!$('readPlate').checked)return
+  const {a,s,width,height}=cars.sort((a,b)=>(a.s.last??-10)-(b.s.last??-10))[0]
+  s.last=t
+  const c=document.createElement('canvas')
+  c.width=Math.min(1200,Math.round(width*2));c.height=Math.min(1200,Math.round(c.width*height*.62/width))
+  const g=c.getContext('2d');g.filter='grayscale(1) contrast(160%)'
+  g.drawImage(source,(a.x-dx)*source.width/sw,(a.y-dy)*source.height/sh+.38*height,width,.62*height,0,0,c.width,c.height)
+  return read(c,s,generation)
+ }
+ $('gateReset').onclick=reset
+ $('gateLine').oninput=()=>{states.clear();$('gatePercent').textContent=$('gateLine').value+'%'}
+ $('gateCSV').onclick=()=>{
+  const rows=['Время;Направление;Транспорт;ID;Госномер',...events.map(e=>[e.time,e.direction,e.type,e.id,e.plate||'не прочитан'].join(';'))]
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob(['\ufeff'+rows.join('\r\n')],{type:'text/csv;charset=utf-8'}))
+  link.download='traffic.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+ }
+ return {plate:id=>states.get(id)?.plate,detach(){generation++;states.clear();$("gateNow").textContent="Транспорт в кадре · —"},observe,normalize,reset,vote,summary,update,show}
+})()
 const sceneVision=(()=>{
  const cdn='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/'
  const url='https://huggingface.co/mantaur/yolo11n-seg/resolve/main/yolo11n-seg.onnx'
  const labels='Человек Велосипед Авто Мотоцикл Самолёт Автобус Поезд Грузовик Лодка Светофор Гидрант Стоп Паркомат Скамья Птица Кот Собака Лошадь Овца Корова Слон Медведь Зебра Жираф Рюкзак Зонт Сумка Галстук Чемодан Фрисби Лыжи Сноуборд Мяч Змей Бита Перчатка Скейт Сёрф Ракетка Бутылка Бокал Чашка Вилка Нож Ложка Миска Банан Яблоко Сэндвич Апельсин Брокколи Морковь Хот-дог Пицца Пончик Торт Стул Диван Растение Кровать Стол Унитаз Телевизор Ноутбук Мышь Пульт Клавиатура Телефон Микроволновка Духовка Тостер Раковина Холодильник Книга Часы Ваза Ножницы Медведь-игрушка Фен Щётка'.split(' ')
  let model,busy=false,last=-Infinity,tracks=[],serial=0,epoch=0,layer,stamp,failed=false
- function reset(){epoch++;tracks=[];serial=0;last=-Infinity;layer=null;failed=false}
+ function reset(){traffic.detach();epoch++;tracks=[];serial=0;last=-Infinity;layer=null;failed=false}
  async function init(){
   if(!window.ort)await new Promise((ok,bad)=>{
    const s=document.createElement('script');s.src=cdn+'ort.wasm.min.js';s.onload=ok;s.onerror=bad;document.head.appendChild(s)
@@ -34,13 +166,16 @@ const sceneVision=(()=>{
    if(found.some(b=>a.k===b.k&&iou(a,b)>.48))continue
    found.push(a);if(found.length===30)break
   }
+  return assign(found)
+ }
+ function assign(found){
   const pool=tracks.slice()
   for(const a of found){
    let best=.23,index=-1
    pool.forEach((b,j)=>{if(a.k===b.k&&iou(a,b)>best){best=iou(a,b);index=j}})
    a.id=index<0?++serial:pool.splice(index,1)[0].id
   }
-  tracks=found
+  tracks=found.concat(pool.filter(a=>[2,3,5,7].includes(a.k)&&(a.misses||0)<2).map(a=>({...a,misses:(a.misses||0)+1})))
   return found
  }
  function surface(size){const c=document.createElement('canvas');c.width=c.height=size;return c}
@@ -69,31 +204,80 @@ const sceneVision=(()=>{
    return {items,mask,dx,dy,sw,sh}
   }
  }
- async function run(now){
+ async function backup(){
+  $('sceneInfo').textContent=$('status').textContent='Загружаю резервный детектор…'
+  async function script(path){
+   for(const base of ['https://cdn.jsdelivr.net/npm/','https://unpkg.com/']){
+    try{
+     await timeout(new Promise((ok,bad)=>{
+      const s=document.createElement('script');s.src=base+path;s.onload=ok;s.onerror=bad;document.head.appendChild(s)
+     }),9000,'cdn')
+     return
+    }catch{}
+   }
+   throw Error('Нет доступа к библиотекам детектора')
+  }
+  if(!window.tf)await script('@tensorflow/tfjs@4.22.0/dist/tf.min.js')
+  if(!window.cocoSsd)await script('@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js')
+  await tf.ready()
+  return cocoSsd.load({base:'lite_mobilenet_v2'})
+ }
+ async function fallbackFrame(frame){
+  const found=await model.detect(frame,30,.4)
+  const ids={person:0,bicycle:1,car:2,motorcycle:3,airplane:4,bus:5,train:6,truck:7,boat:8,'traffic light':9}
+  return ()=>{
+   const items=[]
+   for(const obj of found){
+    if(ids[obj.class]==null)continue
+    const [x,y,w,h]=obj.bbox
+    items.push({x,y,r:x+w,b:y+h,k:ids[obj.class],score:obj.score,color:'#6fffd4'})
+   }
+   return {items:assign(items),dx:0,dy:0,sw:frame.width,sh:frame.height}
+  }
+ }
+ async function run(now,file=false){
   const id=epoch;busy=true;last=now
   try{
-   if(!model){$('sceneInfo').textContent='Загрузка модели и движка…';model=await init()}
+   if(!model){
+    $('status').textContent=$('sceneInfo').textContent='Загружаю детектор машин…'
+    try{model=await timeout(init(),18000,'YOLO')}
+    catch{if(id!==epoch)return;model=await timeout(backup(),45000,'Резервная модель не загрузилась')}
+   }
    if(id!==epoch)return
-   const result=await infer(video,W,H)
+   const frame=surface(video.videoWidth)
+   frame.height=video.videoHeight
+   frame.getContext('2d').drawImage(video,0,0)
+   let result
+   try{result=model.detect?await fallbackFrame(frame):await infer(frame,frame.width,frame.height)}
+   catch(error){
+    if(model.detect||id!==epoch)throw error
+    model=await timeout(backup(),45000,'Резервная модель не загрузилась')
+    result=await fallbackFrame(frame)
+   }
    if(id!==epoch)return
    layer=result();stamp=performance.now()
+   const task=traffic.update(layer,frame,file?video.currentTime:now/1000,file)
+   if(file)await task
+   if(id!==epoch)return
+   $('status').textContent=(model.detect?'Резерв · ':'YOLO · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
    $('sceneInfo').textContent='В кадре · '+layer.items.length+'   /   '+Math.round(stamp-last)+' мс'
-  }catch(e){if(id===epoch){failed=true;$('sceneInfo').textContent='Ошибка модели. Проверь интернет и выбери режим ещё раз.';console.warn(e)}}
+  }catch(e){if(id===epoch){failed=true;model=null;$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error("Не удалось запустить детектор транспорта. Проверь интернет.")}}
   finally{busy=false}
  }
  function draw(){
   if(demo){$('sceneInfo').textContent='Включи камеру для поиска объектов';return}
-  if(!busy&&!failed&&performance.now()-last>160&&video.readyState>=2)run(performance.now())
-  if(!layer||performance.now()-stamp>1200)return
+  ctx.save();ctx.fillStyle='#ffcb56';ctx.fillRect(0,H*Number($('gateLine').value)/100,W,3);ctx.restore()
+  if(!window.clipActive&&!busy&&!failed&&performance.now()-last>160&&video.readyState>=2)run(performance.now())
+  if(!layer||(!window.clipActive&&performance.now()-stamp>1200))return
   const {items,mask,dx,dy,sw,sh}=layer,m=$('mirror').checked
   ctx.save();if(m){ctx.translate(W,0);ctx.scale(-1,1)}
-  ctx.drawImage(mask,dx/4,dy/4,sw/4,sh/4,0,0,W,H);ctx.restore()
+  if(mask)ctx.drawImage(mask,dx/4,dy/4,sw/4,sh/4,0,0,W,H);ctx.restore()
   ctx.save();ctx.font='bold 15px sans-serif';ctx.lineWidth=2
   const placed=[]
   for(const a of items){
    const x=(m?1-(a.r-dx)/sw:(a.x-dx)/sw)*W,y=(a.y-dy)*H/sh
    ctx.strokeStyle=a.color;ctx.strokeRect(x,y,(a.r-a.x)*W/sw,(a.b-a.y)*H/sh)
-   const title=labels[a.k]+' #'+a.id+' '+Math.round(a.score*100)+'%',width=ctx.measureText(title).width+10
+   const title=(traffic.plate(a.id)||labels[a.k])+' #'+a.id+' '+Math.round(a.score*100)+'%',width=ctx.measureText(title).width+10
    const tx=Math.max(0,Math.min(W-width,x));let ty=Math.max(20,y)
    const overlaps=()=>placed.some(([l,r,b])=>tx<r&&tx+width>l&&Math.abs(ty-b)<22)
    while(ty>=43&&overlaps())ty-=23
@@ -104,7 +288,7 @@ const sceneVision=(()=>{
   }
   ctx.restore()
  }
- return {draw,reset,decode}
+ return {draw,reset,decode,run}
 })()
 
 // The pinned Holistic 0.5.1675471629 bundle maps world_landmarks to "za".
@@ -434,7 +618,7 @@ $('analyzeClip').onclick=async()=>{
  await stop()
  token=session
  info.textContent='Читаю первый кадр…'
- if(!['body','squat','push','auto'].includes(mode))setMode('auto')
+ if(!['objects','body','squat','push','auto'].includes(mode))setMode('auto')
  window.clearPoseLog();window.clipActive=true
  token=++session
  clipMirror=$('mirror').checked;$('mirror').checked=false
@@ -451,6 +635,25 @@ $('analyzeClip').onclick=async()=>{
   if(!Number.isFinite(video.duration)||!video.videoWidth)throw Error('Нужен файл с известной длительностью')
   running=true;demo=false;started=performance.now();ui(true);$('flip').disabled=true
   video.classList.add('live');$('camera').textContent='Закрыть видео'
+  if(mode==='objects'){
+   traffic.reset()
+   info.textContent='Загрузка детектора транспорта…'
+   button.textContent='Загружаю модель…'
+   const frames=Math.ceil(video.duration*6)
+   for(let i=0;i<frames;i++){
+    if(i||video.currentTime>.01){
+     const seek=mediaEvent('seeked',token);video.currentTime=i/6;await seek
+    }
+    await timeout(sceneVision.run(performance.now(),true),75000,'Нет ответа детектора')
+    if(token!==session)return
+    draw({})
+    bar.value=Math.floor(100*(i+1)/frames)
+    button.textContent='Разбор · '+bar.value+'%'
+    info.textContent='Кадр '+(i+1)+' из '+frames+' · '+traffic.summary()
+   }
+   info.textContent=$('status').textContent='Готово · '+traffic.summary()
+   return
+  }
   $('status').textContent=info.textContent='Загрузка модели позы…'
   button.textContent='Загружаю модель…'
   let base=cdns[0]
