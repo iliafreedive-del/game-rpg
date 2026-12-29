@@ -93,3 +93,44 @@ test('finger flexion follows actual PIP and DIP joints rather than a fixed strai
 test('neck connects to identical thorax inlet in left and right profile',()=>{const h=harness();const q=h.evalIn('(()=>{const p=facePose(demoData(0).faceLandmarks,{jaw:0});let body=Array.from({length:33},()=>({x:.5,y:.65,visibility:1}));body[11]={x:.3,y:.66};body[12]={x:.7,y:.64};p.yaw=-1.3;let a=neckRig(p,"side",body);p.yaw=1.3;let b=neckRig(p,"side",body);return d(a.end,b.end)})()');assert.ok(q<.001)});
 test('neutral calibration rejects smile and resets with stream',()=>{let h=harness();h.evalIn('samples=[];let f=demoData(0).faceLandmarks;f[14]=f[13];learnNeutral(f,{smile:.8})');assert.equal(h.evalIn('samples.length'),0);h.evalIn('for(let i=0;i<12;i++)learnNeutral(f,{jaw:.04})');assert.ok(h.evalIn('calibration.chin>0'));h.evalIn('resetTracks()');assert.equal(h.evalIn('calibration'),null)});
 test('mesh projects depth and keeps both joint centers',()=>{const h=harness();assert.ok(h.evalIn('(()=>{const b={a:{x:1,y:2},b:{x:6,y:12},r:4,z:0,dz:22};let r=meshRings(b);return d(mid(r[0][0],r[0][8]),b.a)<.001&&d(mid(r.at(-1)[0],r.at(-1)[8]),b.b)<.001&&r[0][4].x!==1})()'))});
+test('hands mode draws two labelled hands and no face overlay',async()=>{
+ const h=harness();await h.elements.demo.onclick();h.evalIn("setMode('hands')")
+ const n=h.drawCalls.length;await h.frame(650)
+ assert.equal(h.drawCalls.slice(n).filter(c=>c[0]==='ellipse').length,42)
+ assert.equal(h.drawCalls.slice(n).filter(c=>c[0]==='strokeRect').length,2)
+})
+test('palm and OK gesture survive scaling and mirroring',()=>{
+ const h=harness()
+ h.evalIn('const palm=demoData(0).leftHandLandmarks')
+ assert.equal(h.evalIn('handShape(palm).label'),'Ладонь')
+ assert.equal(h.evalIn('handShape(palm.map(p=>({x:1-p.x*.6,y:p.y*.6}))).label'),'Ладонь')
+ assert.equal(h.evalIn('palm[4]={...palm[8]};handShape(palm).label'),'ОК')
+})
+test('track identity persists across detector order reversal and crossing',()=>{
+ const h=harness()
+ h.evalIn(`function shifted(x){return demoData(0).leftHandLandmarks.map(p=>({...p,x:p.x+x-.22}))}
+ freshHands({leftHandLandmarks:shifted(.4),rightHandLandmarks:shifted(.6),sides:['Левая','Правая']},100)
+ freshHands({leftHandLandmarks:shifted(.46),rightHandLandmarks:shifted(.54),sides:['Левая','Правая']},150)
+ freshHands({leftHandLandmarks:shifted(.47),rightHandLandmarks:shifted(.53),sides:['Правая','Левая']},200)`)
+ assert.equal(h.evalIn('stableTracks.leftHandLandmarks.side'),'Левая')
+ assert.ok(h.evalIn('currentFrame(200).leftHandLandmarks[0].x')>.5)
+})
+test('tips overlapping in projection but far apart in depth do not start a pinch',()=>{
+ const h=harness(),raw=pinch('left',.4,.4,true)
+ raw.leftHandLandmarks[8].z=-.25
+ for(const t of [50,100,150])h.evalIn('updateGesture('+JSON.stringify(raw)+','+t+')')
+ assert.equal(h.evalIn('gesture.hand'),null)
+})
+test('a single changed gesture sample cannot replace a stable label',()=>{
+ const h=harness()
+ h.evalIn(`const hand=demoData(0).leftHandLandmarks;freshHands({leftHandLandmarks:hand},100);hand[4]={...hand[8]};freshHands({leftHandLandmarks:hand},150)`)
+ assert.equal(h.evalIn('stableTracks.leftHandLandmarks.label'),'Ладонь')
+})
+test('folded fingers distinguish fist and V',()=>{
+ const h=harness()
+ h.evalIn(`const hand=demoData(0).leftHandLandmarks
+ function fold(i){hand[i+2]={...hand[i]};hand[i+3]={...hand[i],y:hand[i].y+.02}}
+ fold(13);fold(17);hand[4]={...hand[9]}`)
+ assert.equal(h.evalIn('handShape(hand).label'),'Победа')
+ assert.equal(h.evalIn('fold(5);fold(9);handShape(hand).label'),'Кулак')
+})
