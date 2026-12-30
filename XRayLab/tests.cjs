@@ -451,3 +451,77 @@ test('mask pans past original search radius, reverses and clears on cut',()=>{
  follow(a,motion(ref,new Uint8Array(16384),rect,a))
  assert.ok(a.gone)
 })
+test('live and files select different automatic network sizes with manual overrides',()=>{
+ const h=visionHarness(),v=h.evalIn('sceneVision')
+ for(const [choice,live,file] of [['auto',320,640],['320',320,320],['640',640,640]]){
+  h.elements.detectSize.value=choice
+  assert.equal(v.resolution(false),live)
+  assert.equal(v.resolution(true),file)
+ }
+})
+for(const size of [320,640])test('decoder reads last anchor and correct class at '+size,()=>{
+ const {decode}=visionHarness().evalIn('sceneVision')
+ const n=21*(size/32)**2,i=n-1,a=new Float32Array(116*n)
+ a[i]=size/2;a[i+n]=size/4;a[i+2*n]=size/8;a[i+3*n]=size/16
+ a[i+11*n]=.95
+ const result=decode(a,n)
+ assert.equal(result.length,1)
+ const [box]=result
+ assert.equal(box.k,7)
+ assert.equal(box.r-box.x,size/8)
+ assert.equal(box.b-box.y,size/16)
+ assert.equal(box.i,i)
+})
+test('input specialization rejects incomplete models and unsupported sizes',()=>{
+ const resize=require('./resize-yolo.js')
+ assert.throws(()=>resize(new Uint8Array(),320),/layout/)
+ assert.throws(()=>resize(Uint8Array.of(58,255),320),/protobuf/)
+ assert.throws(()=>resize(new Uint8Array(),123),/size/)
+})
+test('weak car on covered lens and cupboard guesses do not flash',()=>{
+ const {reliable}=visionHarness().evalIn('sceneVision')
+ for(const [k,score] of [[2,.42],[72,.77],[72,.75],[0,.70],[56,.69]]){
+  assert.equal(reliable({k,score,hits:1}),false)
+ }
+ assert.equal(reliable({k:2,score:.60,hits:1}),true)
+ assert.equal(reliable({k:2,score:.46,hits:2}),true)
+ assert.equal(reliable({k:72,score:.90,hits:2}),true)
+ assert.equal(reliable({k:63,score:.93,hits:1}),true)
+ assert.equal(reliable({k:39,score:.77,hits:2}),true)
+})
+test('confirmed vehicle loses its label on a weak follow-up from the covered camera',()=>{
+ const {decode}=visionHarness().evalIn('sceneVision')
+ function car(score){
+  const n=2100,a=new Float32Array(116*n)
+  a[0]=a[n]=140;a[n*2]=100;a[n*3]=80;a[n*6]=score
+  return decode(a,n)[0]
+ }
+ const before=car(.53),after=car(.42)
+ assert.equal(before.confirmed,true)
+ assert.equal(after.id,before.id)
+ assert.equal(after.confirmed,false)
+})
+test('scene change ignores a local object and rejects a major change',()=>{
+ const {sceneChanged}=visionHarness().evalIn('sceneVision')
+ const a=new Uint8Array(16384).fill(140),b=a.slice()
+ assert.equal(sceneChanged(undefined,b),false)
+ assert.equal(sceneChanged(a,b.fill(10,0,2000)),false)
+ assert.equal(sceneChanged(a,b.fill(15)),true)
+})
+test('compact sizes avoid padding and include the whole image in either orientation',()=>{
+ const {shape}=visionHarness().evalIn('sceneVision')
+ for(const [w,h,a,b] of [[720,1280,192,320],[1280,720,320,192],[480,640,256,320],
+  [640,480,320,256],[512,512,320,320],[640,560,320,320]]){
+  assert.deepEqual([...shape(320,w,h)],[a,b])
+  const s=320/Math.max(w,h)
+  assert.ok(a>=w*s&&b>=h*s)
+  assert.deepEqual([...shape(640,w,h)],[640,640])
+ }
+})
+test('partial lens obstruction invalidates tracks when most edges vanish',()=>{
+ const {sceneChanged}=visionHarness().evalIn('sceneVision')
+ const stripes=Uint8Array.from({length:16384},(_,i)=>i%2?170:55)
+ const covered=new Uint8Array(16384).fill(60)
+ assert.equal(sceneChanged(stripes,covered),true)
+ assert.equal(sceneChanged(stripes,stripes),false)
+})

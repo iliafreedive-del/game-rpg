@@ -136,23 +136,46 @@ const sceneVision=(()=>{
  const url='https://huggingface.co/mantaur/yolo11n-seg/resolve/main/yolo11n-seg.onnx'
  const labels='Человек Велосипед Авто Мотоцикл Самолёт Автобус Поезд Грузовик Лодка Светофор Гидрант Стоп Паркомат Скамья Птица Кот Собака Лошадь Овца Корова Слон Медведь Зебра Жираф Рюкзак Зонт Сумка Галстук Чемодан Фрисби Лыжи Сноуборд Мяч Змей Бита Перчатка Скейт Сёрф Ракетка Бутылка Бокал Чашка Вилка Нож Ложка Миска Банан Яблоко Сэндвич Апельсин Брокколи Морковь Хот-дог Пицца Пончик Торт Стул Диван Растение Кровать Стол Унитаз Телевизор Ноутбук Мышь Пульт Клавиатура Телефон Микроволновка Духовка Тостер Раковина Холодильник Книга Часы Ваза Ножницы Медведь-игрушка Фен Щётка'.split(' ')
  let model,busy=false,last=-Infinity,tracks=[],serial=0,epoch=0,layer,stamp,failed=false
- let samples=0,previousStamp=null,lastFrame=-1
- function reset(){samples=0;previousStamp=null;lastFrame=-1;$('inference').textContent='Жду первый кадр';traffic.detach();epoch++;tracks=[];serial=0;last=-Infinity;layer=null;failed=false}
- async function init(){
+ let samples=0,previousStamp=null,lastFrame=-1,lateFrames=0
+ function reset(){samples=0;lateFrames=0;previousStamp=null;lastFrame=-1;$('inference').textContent='Жду первый кадр';traffic.detach();epoch++;tracks=[];serial=0;last=-Infinity;layer=null;failed=false}
+ let modelSize,requestedSize,weights,modelWidth,modelHeight,requestedShape
+ function resolution(file){
+  const choice=$('detectSize').value
+  return choice==='640'||(choice!=='320'&&file)?640:320
+ }
+ function shape(size,w,h){
+  if(size!==320||!w||!h)return [size,size]
+  const short=size*Math.min(w,h)/Math.max(w,h)
+  const pad=short<=192?192:short<=256?256:size
+  return w<h?[pad,size]:[size,pad]
+ }
+ async function init(size,width=size,height=size){
   if(!window.ort)await new Promise((ok,bad)=>{
    const s=document.createElement('script');s.src=cdn+'ort.wasm.min.js';s.onload=ok;s.onerror=bad;document.head.appendChild(s)
   })
   ort.env.wasm.numThreads=1;
   ort.env.wasm.proxy=typeof Worker!=='undefined';
   ort.env.wasm.wasmPaths=cdn
-  const response=await fetch(url)
-  if(!response.ok)throw Error('weights')
-  const bytes=await response.arrayBuffer()
-  if(mode==='objects')$('carsHUD').textContent='Веса получены · запускаю YOLO…'
-  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('')
-  if(digest!=='2a35e71f92bd9a5005b70581f841a3db84807bd0c9e6e8c66304483ba3a6cf5f')throw Error('version')
-  const create=()=>ort.InferenceSession.create(new Uint8Array(bytes.slice(0)),{executionProviders:['wasm']})
-  try{return await create()}catch(e){if(!ort.env.wasm.proxy)throw e;ort.env.wasm.proxy=false;return create()}
+  if(!weights){
+    const response=await fetch(url)
+    if(!response.ok)throw Error('weights')
+    const bytes=await response.arrayBuffer()
+    if(mode==='objects')$('carsHUD').textContent='Веса получены · запускаю YOLO…'
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('')
+    if(digest!=='2a35e71f92bd9a5005b70581f841a3db84807bd0c9e6e8c66304483ba3a6cf5f')throw Error('version')
+    weights=new Uint8Array(bytes)
+  }
+  async function create(n){
+   const data=()=>n===640?weights.slice():resizeYolo(weights,width,height)
+   const start=()=>ort.InferenceSession.create(data(),{executionProviders:['wasm']})
+   try{return await start()}catch(e){if(!ort.env.wasm.proxy)throw e;ort.env.wasm.proxy=false;return start()}
+  }
+  let session
+  try{session=await create(size)}catch(e){
+   if(size===640)throw e
+   size=width=height=640;session=await create(size)
+  }
+  return {session,size,width,height}
  }
  function iou(a,b){
   const area=Math.max(0,Math.min(a.r,b.r)-Math.max(a.x,b.x))*Math.max(0,Math.min(a.b,b.b)-Math.max(a.y,b.y))
@@ -167,7 +190,29 @@ const sceneVision=(()=>{
   for(let i=0;i<16384;i++)out[i]=(p[i*4]+2*p[i*4+1]+p[i*4+2])>>2
   return out
  }
- // Match small patches against the original detection, never accumulate drift.
+ function sceneChanged(previous,current){
+  if(!previous)return false
+  let different=0
+  // Sample the whole frame. A few new objects should not invalidate every track.
+  for(let i=0;i<current.length;i+=17)
+   if(Math.abs(previous[i]-current[i])>42)different++
+  const fraction=different/Math.ceil(current.length/17)
+  if(fraction>.60)return true
+  if(fraction<.30)return false
+  // A covered lens can leave the background visible but erase most sharp contours.
+  function edges(pixels){
+   let count=0
+   for(let i=129;i<pixels.length;i+=3){
+    if(i%128===0)continue
+    if(Math.abs(pixels[i]-pixels[i-1])>20)count++
+    if(Math.abs(pixels[i]-pixels[i-128])>20)count++
+   }
+   return count
+  }
+  const old=edges(previous)
+  return old>150&&edges(current)<old*.25
+ }
+ // Match patches against the original detection to limit drift.
  function motion(ref,current,a,track={}){
   const cx=track.matchX||0,cy=track.matchY||0
   const l=Math.max(1,a.x),t=Math.max(1,a.y),r=Math.min(127,a.r),b=Math.min(127,a.b)
@@ -213,13 +258,13 @@ const sceneVision=(()=>{
   a.mx=(a.mx||0)*(1-alpha)+x*alpha
   a.my=(a.my||0)*(1-alpha)+y*alpha
  }
- function decode(data){
+ function decode(data,count=8400){
   const candidates=[],found=[]
-  for(let i=0;i<8400;i++){
+  for(let i=0;i<count;i++){
    let score=.36,k=-1
-   for(let j=0;j<80;j++){const v=data[(4+j)*8400+i];if(v>score){score=v;k=j}}
+   for(let j=0;j<80;j++){const v=data[(4+j)*count+i];if(v>score){score=v;k=j}}
    if(k<0)continue
-   const x=data[i],y=data[i+8400],w=data[i+16800]/2,h=data[i+25200]/2
+   const x=data[i],y=data[i+count],w=data[i+2*count]/2,h=data[i+3*count]/2
    if(w>0&&h>0)candidates.push({i,k,score,x:x-w,y:y-h,r:x+w,b:y+h})
   }
   for(const a of candidates.sort((a,b)=>b.score-a.score)){
@@ -259,32 +304,38 @@ const sceneVision=(()=>{
  }
  function reliable(a){
   if(a.k===0)return a.confirmed?a.score>=.76:a.strong>=3
-  return [2,3,5,7].includes(a.k)||a.score>=(a.confirmed ? .54 : .68)
+  // Avoid one-frame guesses on clutter, especially cupboards mistaken for fridges.
+  if([2,3,5,7].includes(a.k))return a.score>=(a.confirmed||a.hits>=2 ? .45 : .52)
+  if(a.k===72)return a.score>=(a.confirmed ? .73:.84)&&a.hits>=2
+  return a.score>=(a.confirmed ? .54:a.hits>=2 ? .68:.82)
  }
- function surface(size){const c=document.createElement('canvas');c.width=c.height=size;return c}
+ function surface(width,height=width){const c=document.createElement('canvas');c.width=width;c.height=height;return c}
  let inputSurface
  async function infer(source,w,h){
-  const input=(inputSurface ||= surface(640)),c=input.getContext('2d',{willReadFrequently:true}),scale=640/Math.max(w,h),sw=w*scale,sh=h*scale
-  const dx=(640-sw)/2,dy=(640-sh)/2
-  c.fillStyle='#727272';c.fillRect(0,0,640,640);c.drawImage(source,dx,dy,sw,sh)
-  const rgba=c.getImageData(0,0,640,640).data,n=640*640,t=new Float32Array(3*n)
+  const width=modelWidth,height=modelHeight,mw=width/4,mh=height/4,count=21*(width/32)*(height/32),area=mw*mh
+  if(inputSurface?.width!==width||inputSurface?.height!==height)inputSurface=surface(width,height)
+  const input=inputSurface,c=input.getContext('2d',{willReadFrequently:true}),scale=Math.min(width/w,height/h),sw=w*scale,sh=h*scale
+  const dx=(width-sw)/2,dy=(height-sh)/2
+  c.fillStyle='#727272';c.fillRect(0,0,width,height);c.drawImage(source,dx,dy,sw,sh)
+  const rgba=c.getImageData(0,0,width,height).data,n=width*height,t=new Float32Array(3*n)
   for(let i=0;i<n;i++)for(let j=0;j<3;j++)t[j*n+i]=rgba[i*4+j]/255
-  const out=await model.run({images:new ort.Tensor('float32',t,[1,3,640,640])})
+  const out=await model.run({images:new ort.Tensor('float32',t,[1,3,height,width])})
   const data=out.output0.data,proto=out.output1.data
+  if(data.length!==116*count||proto.length!==32*area)throw Error('Размер выхода модели')
   return ()=> {
-   const items=decode(data).filter(reliable),mask=surface(160),g=mask.getContext('2d')
+   const items=decode(data,count).filter(reliable),mask=surface(mw,mh),g=mask.getContext('2d')
    for(const a of items){
     const color=[0,2,4].map(p=>Math.round(140+110*Math.cos(a.id*2.4+p)))
-    const single=g.createImageData(160,160)
-    const coeff=Array.from({length:32},(_,j)=>data[(84+j)*8400+a.i])
-    for(let y=Math.max(0,Math.floor(a.y/4));y<Math.min(160,a.b/4);y++)
-     for(let x=Math.max(0,Math.floor(a.x/4));x<Math.min(160,a.r/4);x++){
-      const i=y*160+x;let logit=0
-      for(let j=0;j<32;j++)logit+=coeff[j]*proto[j*25600+i]
+    const single=g.createImageData(mw,mh)
+    const coeff=Array.from({length:32},(_,j)=>data[(84+j)*count+a.i])
+    for(let y=Math.max(0,Math.floor(a.y/4));y<Math.min(mh,a.b/4);y++)
+     for(let x=Math.max(0,Math.floor(a.x/4));x<Math.min(mw,a.r/4);x++){
+      const i=y*mw+x;let logit=0
+      for(let j=0;j<32;j++)logit+=coeff[j]*proto[j*area+i]
       if(logit>0){single.data.set(color,4*i);single.data[4*i+3]=255}
      }
-    if([2,3,5,7].includes(a.k))for(let i=0;i<25600;i++){const p=4*i+3,d=single.data;if(d[p]===255&&(!d[p-4]||!d[p+4]||!d[p-640]||!d[p+640]))d.fill(255,p-3,p+1)}
-    a.patch=surface(160)
+    if([2,3,5,7].includes(a.k))for(let i=0;i<area;i++){const p=4*i+3,d=single.data;if(d[p]===255&&(!d[p-4]||!d[p+4]||!d[p-width]||!d[p+width]))d.fill(255,p-3,p+1)}
+    a.patch=surface(mw,mh)
     a.patch.getContext('2d').putImageData(single,0,0)
     a.color='rgb('+color.join(',')+')'
    }
@@ -322,20 +373,45 @@ const sceneVision=(()=>{
    return {items:assign(items).filter(reliable),dx:0,dy:0,sw:frame.width,sh:frame.height}
   }
  }
+ let pending=Promise.resolve(),capture
  async function run(now,file=false){
-  const id=epoch;busy=true;last=now
+  const id=epoch
+  if(busy){
+   if(!file)return
+   await pending
+   if(id!==epoch)return
+  }
+  busy=true;last=now
+  let finish
+  pending=new Promise(resolve=>{finish=resolve})
   try{
+   const requested=resolution(file)
+   const dims=shape(requested,video.videoWidth,video.videoHeight)
+   const key=dims.join('x')
+   if(model&&requestedShape!==key){
+    layer=null;tracks=[];traffic.detach()
+    const old=model;model=null
+    await old.release?.()
+    if(id!==epoch)return
+   }
    if(!model){
+    requestedSize=requested;requestedShape=key
     $('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Загружаю детектор машин…'
-    try{model=await timeout(init(),45000,'YOLO')}
+    try{
+     const loaded=await timeout(init(requested,...dims),45000,'YOLO')
+     if(id!==epoch){await loaded.session.release?.();return}
+     model=loaded.session;modelSize=loaded.size;modelWidth=loaded.width;modelHeight=loaded.height
+    }
     catch{if(id!==epoch)return;model=await timeout(backup(),45000,'Резервная модель не загрузилась')}
    }
    if(id!==epoch)return
    const began=performance.now()
    lastFrame=video.currentTime
    if(!samples)$('carsHUD').textContent='Модель загружена · анализ первого кадра…'
-   const frame=surface(video.videoWidth)
-   frame.height=video.videoHeight
+   // The live renderer reads video directly. Only file isolation needs the stored image.
+   const frame=capture ||= document.createElement('canvas')
+   if(frame.width!==video.videoWidth)frame.width=video.videoWidth
+   if(frame.height!==video.videoHeight)frame.height=video.videoHeight
    frame.getContext('2d').drawImage(video,0,0)
    const ref=gray(frame)
    let result
@@ -346,12 +422,17 @@ const sceneVision=(()=>{
     result=await fallbackFrame(frame)
    }
    if(id!==epoch)return
+   if(frame.width!==video.videoWidth||frame.height!==video.videoHeight){
+    layer=null;tracks=[];return
+   }
+   if(sceneChanged(layer?.ref,ref))tracks=[]
    layer=result();stamp=performance.now()
-   layer.ref=ref;layer.started=began
+   layer.ref=ref;layer.started=began;layer.width=frame.width;layer.height=frame.height
    for(const a of layer.items){
     a.region={x:Math.round((a.x-layer.dx)*128/layer.sw),r:Math.round((a.r-layer.dx)*128/layer.sw),y:Math.round((a.y-layer.dy)*128/layer.sh),b:Math.round((a.b-layer.dy)*128/layer.sh)}
    }
    samples++
+   lateFrames=!file&&expired(stamp,began,stamp)?lateFrames+1:0
    const rate=previousStamp!=null&&stamp>previousStamp?(1000/(stamp-previousStamp)).toFixed(1)+' кадр/с · ':''
    previousStamp=stamp
    $('inference').textContent='Обработано '+samples+' · '+rate+Math.round(stamp-began)+' мс'
@@ -360,10 +441,10 @@ const sceneVision=(()=>{
    const task=traffic.update(layer,frame,file?video.currentTime:now/1000,file)
    if(file)await task
    if(id!==epoch)return
-   $('carsHUD').textContent=$('status').textContent=(model.detect?'Резерв · только рамки · ':'YOLO · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
+   $('carsHUD').textContent=$('status').textContent=(model.detect?'Резерв · только рамки · ':'YOLO '+modelSize+' · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
    $('sceneInfo').textContent='В кадре · '+layer.items.length+'   /   '+Math.round(stamp-last)+' мс'
   }catch(e){if(id===epoch){failed=true;model=null;$('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error("Не удалось запустить детектор транспорта. Проверь интернет.")}}
-  finally{busy=false}
+  finally{busy=false;finish()}
  }
  function draw(){
   if(demo){$('sceneInfo').textContent='Включи камеру для поиска объектов';return}
@@ -373,8 +454,13 @@ const sceneVision=(()=>{
   }
   const now=performance.now()
   if(!window.clipActive&&!busy&&!failed&&now-last>=16&&video.readyState>=2&&video.currentTime!==lastFrame)run(now)
-  const stale=layer&&!window.clipActive&&expired(now,layer.started,stamp)
-  if(stale&&!failed&&$('carsHUD').textContent!=='Жду свежий кадр')$('carsHUD').textContent='Жду свежий кадр'
+  const stale=layer&&!window.clipActive&&(layer.width!==W||layer.height!==H||expired(now,layer.started,stamp))
+  if(stale&&!failed){
+   const note=lateFrames<2?'Жду свежий кадр':
+    modelSize===640&&!model?.detect&&requestedSize===640?'Камера опережает анализ · выбери 320':
+    'Анализ отстаёт · устаревшие маски скрыты'
+   if($('carsHUD').textContent!==note)$('carsHUD').textContent=note
+  }
   if(!layer||failed||stale){
    $('inference').style.color='#ffcb56'
    line();return
@@ -385,7 +471,9 @@ const sceneVision=(()=>{
   if(items.length&&!window.clipActive&&video.readyState>=2&&layer.checkedTime!==video.currentTime){
    layer.checkedTime=video.currentTime
    const current=gray(video)
+   const cut=sceneChanged(layer.ref,current)
    for(const a of items){
+    if(cut){a.gone=true;continue}
     if(a.gone)continue
     follow(a,motion(layer.ref,current,a.region,a))
    }
@@ -428,7 +516,7 @@ const sceneVision=(()=>{
  function expired(now,start,end){
   return now-start>850 || now-end>Math.min(460,Math.max(120,(end-start)*1.3+45))
  }
- return {draw,reset,decode,run,motion,reliable,follow,expired}
+ return {draw,reset,decode,run,motion,reliable,follow,expired,resolution,sceneChanged,shape}
 })()
 
 // The pinned Holistic 0.5.1675471629 bundle maps world_landmarks to "za".
@@ -726,7 +814,7 @@ let clipURL,clipMirror
 window.endClip=()=>{
  if(!clipURL)return
  video.pause();video.removeAttribute('src');video.load();video.autoplay=true
- URL.revokeObjectURL(clipURL);clipURL=null;window.clipActive=false
+ URL.revokeObjectURL(clipURL);clipURL=null;window.clipActive=false;$('detectSize').disabled=false
  $('mirror').checked=clipMirror;$('clipInfo').textContent=''
 }
 function mediaEvent(event,token){
@@ -759,7 +847,7 @@ $('analyzeClip').onclick=async()=>{
  token=session
  info.textContent='Читаю первый кадр…'
  if(!['objects','body','squat','push','auto'].includes(mode))setMode('auto')
- window.clearPoseLog();window.clipActive=true
+ window.clearPoseLog();window.clipActive=true;$('detectSize').disabled=true
  token=++session
  clipMirror=$('mirror').checked;$('mirror').checked=false
   clipURL=URL.createObjectURL(file)
@@ -850,7 +938,7 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.3.4':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.3.5':defaultTitle
  $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
 }
@@ -858,6 +946,12 @@ function selectCars(){
  if(window.clipActive){$('carsHUD').hidden=false;$('carsHUD').textContent='Сначала закрой видео';return}
  if(!running){facing='environment';$('mirror').checked=false}
  setMode('objects')
+}
+$('detectSize').onchange=()=>{
+ if(!window.clipActive&&mode==='objects'){
+  sceneVision.reset()
+  $('carsHUD').textContent=running?'Переключаю детализацию…':'Настройки применены'
+ }
 }
 $('cars').onclick=selectCars
 if(window.location?.hash==='#cars')selectCars()
