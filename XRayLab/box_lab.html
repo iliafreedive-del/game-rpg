@@ -7,7 +7,26 @@ input,button,a{font:inherit;max-width:100%;margin:8px 0;padding:10px;border:1px 
 button{background:#72f2cc;color:#09221a;cursor:pointer;font-weight:650}button:disabled{opacity:.5}label{display:block}table{width:100%;text-align:left;font-size:14px}td{border-top:1px solid #345160;padding:6px 0}summary{cursor:pointer}a{display:inline-block}p{color:#b4cad5}h2{overflow-wrap:anywhere}
 </style>
 <small>XRAY LAB　 /　 ЛОКАЛЬНЫЙ АНАЛИЗ</small>
-<h1>Проверка распознавания коробок</h1>
+<h1>Проверка распознавания коробок</h1><article>
+<small>КАМЕРА И ВИДЕО</small>
+<h2>Поиск коробок</h2>
+<p id="notice">Проверяю доступные модели…</p>
+<fieldset id="tools" disabled style="border:0;padding:0;min-width:0">
+<label>Модель <select id="model" style="max-width:100%;padding:10px;font:inherit"></select></label>
+<label>Порог <input id="cut" type="number" step=".01" min=".01" max="1" value=".5" required></label>
+<button id="cam">Включить камеру</button>
+<label>Или выбери видео для разбора по 5 кадров в секунду<br><input type="file" id="clip" accept="video/*"></label>
+<button id="review">Разобрать видео</button>
+</fieldset>
+<button id="stop" disabled>Остановить</button>
+<video id="source" playsinline muted hidden></video>
+<canvas id="screen" hidden style="width:100%;max-height:58vh;object-fit:contain;background:#05090c"></canvas>
+<p id="stats" role="status"></p>
+<progress id="progress" hidden max="1" style="width:100%"></progress>
+
+<button id="report" disabled>Скачать результаты JSON</button>
+</article>
+
 <p>Выбери ZIP из раздела «Коробки · собрать примеры». Обработка идёт на этом компьютере.</p>
 <form><label>Архив с разметкой<br><input type="file" id="archive" accept=".zip" required></label>
 <label>Порог уверенности <input id="threshold" type="number" step=".01" min=".01" max="1" value=".5" required></label>
@@ -50,4 +69,126 @@ $('form').onsubmit=async e=>{
  }catch(err){$('#state').textContent='Ошибка проверки · '+err.message}
  finally{$('button').disabled=false}
 }
+const video=$('#source'),screenCanvas=$('#screen'),tools=$('#tools')
+let active=null,report=null
+function finish(message){
+ const job=active
+ if(!job)return
+ active=null
+ job.controller.abort()
+ video.pause()
+ video.srcObject?.getTracks().forEach(t=>t.stop())
+ video.srcObject=null
+ video.removeAttribute('src');video.load()
+ if(job.url)URL.revokeObjectURL(job.url)
+ tools.disabled=false
+ $('#stop').disabled=true
+ $('#report').disabled=!report.frames.length
+ $('#notice').textContent=message
+ if(!job.file)screenCanvas.hidden=true
+}
+function media(event,signal,action){
+ return new Promise((ok,bad)=>{
+  const timer=setTimeout(()=>done('Видео не отвечает'),15000)
+  const ready=()=>done(),error=()=>done('Видео недоступно. Проверь формат или разрешение камеры.')
+  function done(reason){
+   clearTimeout(timer)
+   video.removeEventListener(event,ready)
+   video.removeEventListener('error',error)
+   signal.removeEventListener('abort',error)
+   if(reason)bad(Error(reason));else ok()
+  }
+  video.addEventListener(event,ready)
+  video.addEventListener('error',error)
+  signal.addEventListener('abort',error)
+  try{action()}catch(e){done(e.message)}
+ })
+}
+async function start(file){
+ if(active||!$('#cut').reportValidity())return
+ const job=active={file,controller:new AbortController()}
+ const signal=job.controller.signal
+ const index=$('#model').selectedIndex
+ report={model:$('#model').selectedOptions[0].textContent,threshold:+$('#cut').value,source:file?'video':'camera',frames:[]}
+ tools.disabled=true;$('#stop').disabled=false;$('#report').disabled=true
+ $('#progress').hidden=!file;$('#progress').value=0
+ $('#stats').textContent='';screenCanvas.hidden=true
+ $('#notice').textContent=file?'Открываю видео…':'Запрашиваю доступ к камере…'
+ try{
+  if(file){
+   job.url=URL.createObjectURL(file)
+   await media('loadeddata',signal,()=>{video.src=job.url})
+   if(!Number.isFinite(video.duration)||!video.duration)throw Error('Не удалось определить длительность')
+  }else{
+   const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false})
+   if(signal.aborted){stream.getTracks().forEach(t=>t.stop());return}
+   stream.getVideoTracks()[0].onended=()=>{if(active===job)finish('Камера отключена')}
+   await media('loadedmetadata',signal,()=>{video.srcObject=stream})
+   await video.play()
+  }
+  if(signal.aborted)return
+  const buffer=document.createElement('canvas'),g=buffer.getContext('2d')
+  const k=Math.min(1,1280/Math.max(video.videoWidth,video.videoHeight))
+  const w=screenCanvas.width=buffer.width=Math.round(video.videoWidth*k)
+  const h=screenCanvas.height=buffer.height=Math.round(video.videoHeight*k)
+  const pen=screenCanvas.getContext('2d'),total=file?Math.ceil(video.duration*5):Infinity
+  const started=performance.now()
+  $('#notice').textContent=file?'Анализирую запись…':'Показываю последний обработанный кадр'
+  let last=-1,changed=started
+  for(let i=0;i<total&&!signal.aborted;i++){
+   if(file&&i)await media('seeked',signal,()=>{video.currentTime=i/5})
+   if(signal.aborted)return
+   if(!file){
+    while(video.currentTime===last||video.readyState<2){
+     if(signal.aborted)return
+     if(performance.now()-changed>5000)throw Error('Нет свежих кадров с камеры')
+     await new Promise(resolve=>setTimeout(resolve,16))
+    }
+   }
+   changed=performance.now()
+   last=video.currentTime
+   g.drawImage(video,0,0,w,h)
+   const jpeg=await new Promise(resolve=>buffer.toBlob(resolve,'image/jpeg',.9))
+   if(!jpeg)throw Error('Не удалось получить кадр')
+   const response=await fetch('/frame',{method:'POST',headers:{'Content-Type':'image/jpeg','X-Threshold':String(report.threshold),'X-Model':String(index)},body:jpeg,signal})
+   const result=await response.json()
+   if(signal.aborted)return
+   if(!response.ok)throw Error(result.error)
+   const elapsed=performance.now()-changed
+   report.frames.push({time:last,latencyMs:Math.round(elapsed),...result})
+   if(!file&&report.frames.length>5000)report.frames.shift()
+   pen.drawImage(buffer,0,0)
+   pen.strokeStyle=pen.fillStyle='#56ffc7';pen.lineWidth=Math.max(2,w/300)
+   const size=Math.max(16,Math.round(w/36))
+   pen.font='bold '+size+'px sans-serif'
+   for(const [score,[x,y,r,b]] of result.predictions){
+    pen.strokeRect(x*w,y*h,(r-x)*w,(b-y)*h)
+    pen.fillStyle='#071119';pen.fillRect(x*w,y*h,8*size,size+8)
+    pen.fillStyle='#56ffc7';pen.fillText('Коробка '+Math.round(score*100)+'%',x*w+3,y*h+size)
+   }
+   screenCanvas.hidden=false
+   const rate=((i+1)*1000/(performance.now()-started)).toFixed(1)
+   $('#stats').textContent='Кадр '+(i+1)+(file?' из '+total:'')+' · '+last.toFixed(1)+' с · коробок '+result.predictions.length+' · '+rate+' кадр/с · сервер '+result.ms+' мс · всего '+Math.round(elapsed)+' мс'
+   if(file)$('#progress').value=(i+1)/total
+  }
+  if(active===job)finish('Готово. В отчёте — время и рамки каждого проверенного кадра.')
+ }catch(err){if(active===job)finish('Ошибка · '+err.message)}
+}
+$('#cam').onclick=()=>start(null)
+$('#review').onclick=()=>{
+ const file=$('#clip').files[0]
+ if(file)start(file);else $('#notice').textContent='Сначала выбери видео'
+}
+$('#stop').onclick=()=>finish('Остановлено')
+window.addEventListener('pagehide',()=>finish('Остановлено'))
+$('#report').onclick=()=>{
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(report)],{type:'application/json'}))
+ a.download='box-frames.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+fetch('/models').then(r=>r.json()).then(names=>{
+ for(const name of names)add($('#model'),'option',name)
+ tools.disabled=!names.length
+ $('#notice').textContent=names.length?'Анализ выполняется на этом компьютере.':'Нужна модель ONNX. Без неё доступна проверка архива ниже.'
+}).catch(()=>$('#notice').textContent='Нет связи с локальным сервером')
 </script></html>

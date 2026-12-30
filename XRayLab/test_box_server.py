@@ -42,3 +42,35 @@ class BoxTest(unittest.TestCase):
 
     def test_wrong_place(self):
         self.assertEqual(score([(.99,(0,0,.2,.2))], [(.5,.5,1,1)]), (0,1,1))
+
+class FrameTest(unittest.TestCase):
+    def setUp(self):
+        buf = io.BytesIO()
+        Image.new('RGB', (40, 30)).save(buf, 'JPEG')
+        self.jpeg = buf.getvalue()
+
+    def test_frame(self):
+        from box_server import analyze_frame
+        def model(im, t):
+            self.assertEqual(im.size, (40, 30))
+            self.assertEqual(t, .7)
+            return [(.8, (.1, .2, .4, .6))]
+        result = analyze_frame(self.jpeg, {'a': model}, 'a', .7)
+        self.assertEqual(result['predictions'][0][0], .8)
+        self.assertGreaterEqual(result['ms'], 0)
+
+    def test_invalid_frame(self):
+        from box_server import analyze_frame
+        with self.assertRaises(OSError):
+            analyze_frame(b'bad', {'a': None}, 'a', .7)
+        with self.assertRaises(ValueError):
+            analyze_frame(self.jpeg, {}, 'a', .7)
+        with self.assertRaises(ValueError):
+            analyze_frame(self.jpeg, {'a': None}, 'a', float('nan'))
+
+    def test_oversize(self):
+        from box_server import analyze_frame
+        buf = io.BytesIO()
+        Image.new('RGB', (1281, 50)).save(buf, 'JPEG')
+        with self.assertRaises(ValueError):
+            analyze_frame(buf.getvalue(), {'a': None}, 'a', .7)

@@ -142,6 +142,19 @@ def evaluate(raw, models, threshold):
     return report
 
 
+def analyze_frame(raw, models, name, threshold):
+    if name not in models:
+        raise ValueError('Выберите подключённую модель')
+    if not .01 <= threshold <= 1:
+        raise ValueError('Порог должен быть от 0,01 до 1')
+    start = time.perf_counter()
+    with Image.open(io.BytesIO(raw), formats=['JPEG']) as im:
+        if max(im.size) > 1280:
+            raise ValueError('Размер кадра превышает 1280 пикселей')
+        predictions = models[name](im.convert('RGB'), threshold)
+    return dict(predictions=predictions, ms=round(1000*(time.perf_counter()-start), 1))
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, code, body, mime):
         self.send_response(code)
@@ -152,20 +165,37 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.headers.get('Host') != f'127.0.0.1:{self.server.server_port}':
+            return self.send_error(403)
+        if self.path == '/models':
+            return self.send(200, json.dumps(list(self.server.models)).encode(), 'application/json')
         if self.path != '/':
             return self.send_error(404)
         self.send(200, Path(__file__).with_name('box_lab.html').read_bytes(), 'text/html')
 
     def do_POST(self):
         host = f'127.0.0.1:{self.server.server_port}'
-        if (self.path != '/evaluate' or self.headers.get('Host') != host or
-                self.headers.get('Origin') != 'http://'+host or self.headers.get('Content-Type') != 'application/zip'):
+        frame = self.path == '/frame'
+        mime = 'image/jpeg' if frame else 'application/zip'
+        if (self.path not in ('/frame', '/evaluate') or self.headers.get('Host') != host or
+                self.headers.get('Origin') != 'http://'+host or self.headers.get('Content-Type') != mime):
             return self.send_error(403)
         try:
             n = int(self.headers.get('Content-Length', '0'))
+            if frame and not 0 < n <= 5*1024**2:
+                raise ValueError('Кадр больше 5 МиБ')
             if not 0 < n <= LIMIT:
                 raise ValueError('Выберите ZIP до 64 МиБ')
-            result = evaluate(self.rfile.read(n), self.server.models, float(self.headers['X-Threshold'] or '.5'))
+            threshold = float(self.headers['X-Threshold'] or '.5')
+            raw = self.rfile.read(n)
+            if frame:
+                index = int(self.headers['X-Model'] or '-1')
+                if not 0 <= index < len(self.server.models):
+                    raise ValueError('Модель не подключена')
+                name = list(self.server.models)[index]
+                result = analyze_frame(raw, self.server.models, name, threshold)
+            else:
+                result = evaluate(raw, self.server.models, threshold)
             self.send(200, json.dumps(result, allow_nan=False).encode(), 'application/json')
         except Exception as exc:
             self.send(400, json.dumps({'error': str(exc)[:180]}).encode(), 'application/json')
