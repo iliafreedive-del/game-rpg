@@ -354,3 +354,25 @@ test('transport monitor resets and never counts a render as inference',()=>{
  h.evalIn("setMode('body')")
  assert.equal(h.elements.viewTools.hidden,true)
 })
+test('person requires confirmation and confidence',()=>{
+ const {reliable}=visionHarness().evalIn('sceneVision')
+ assert.equal(reliable({k:0,hits:1,score:.98}),false)
+ assert.equal(reliable({k:0,hits:5,score:.73}),false)
+ assert.equal(reliable({k:0,hits:3,score:.91}),true)
+})
+test('mask follows translation and rejects a removed object',()=>{
+ const {motion}=visionHarness().evalIn('sceneVision')
+ const p=new Uint8Array(16384),q=p.slice()
+ for(let i=34;i<64;i++)for(let j=40;j<70;j++)p[i*128+j]=q[(i-2)*128+j+4]=190
+ const a={x:30,y:24,r:80,b:74}
+ const d=motion(p,q,a)
+ assert.ok(Math.abs(d.x-4)<=1&&Math.abs(d.y+2)<=1)
+ assert.ok(motion(p,q.fill(0),a).error>26)
+})
+test('shelf candidates require closed edges',()=>{
+ const {cartons}=visionHarness().evalIn('sceneVision')
+ const p=new Uint8Array(16384)
+ for(let i=30;i<50;i++)p.fill(160,i*128+36,i*128+60)
+ assert.ok(cartons(p).some(a=>Math.abs(a.x-36)<=2&&Math.abs(a.b-50)<=2))
+ assert.equal(cartons(p.fill(0)).length,0)
+})
