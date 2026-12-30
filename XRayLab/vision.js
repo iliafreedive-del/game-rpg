@@ -136,17 +136,43 @@ const sceneVision=(()=>{
  const url='https://huggingface.co/mantaur/yolo11n-seg/resolve/main/yolo11n-seg.onnx'
  const labels='Человек Велосипед Авто Мотоцикл Самолёт Автобус Поезд Грузовик Лодка Светофор Гидрант Стоп Паркомат Скамья Птица Кот Собака Лошадь Овца Корова Слон Медведь Зебра Жираф Рюкзак Зонт Сумка Галстук Чемодан Фрисби Лыжи Сноуборд Мяч Змей Бита Перчатка Скейт Сёрф Ракетка Бутылка Бокал Чашка Вилка Нож Ложка Миска Банан Яблоко Сэндвич Апельсин Брокколи Морковь Хот-дог Пицца Пончик Торт Стул Диван Растение Кровать Стол Унитаз Телевизор Ноутбук Мышь Пульт Клавиатура Телефон Микроволновка Духовка Тостер Раковина Холодильник Книга Часы Ваза Ножницы Медведь-игрушка Фен Щётка'.split(' ')
  let model,busy=false,last=-Infinity,tracks=[],serial=0,epoch=0,layer,stamp,failed=false
- let samples=0,previousStamp=null,lastFrame=-1,lateFrames=0
- function reset(){samples=0;lateFrames=0;previousStamp=null;lastFrame=-1;$('inference').textContent='Жду первый кадр';traffic.detach();epoch++;tracks=[];serial=0;last=-Infinity;layer=null;failed=false}
- let modelSize,requestedSize,weights,modelWidth,modelHeight,requestedShape
+ const completionTimes=[]
+ function detectorRate(now){
+  completionTimes.push(now)
+  if(completionTimes.length>8)completionTimes.shift()
+  const span=now-completionTimes[0]
+  return span>0?(1000*(completionTimes.length-1)/span).toFixed(1)+' кадр/с · ':''
+ }
+ let samples=0,lastFrame=-1,lateFrames=0
+ // A 60 Hz render loop can see a single decoded camera frame several times.
+ // Count a new presentation, not wall-clock movement, as new visual evidence.
+ let frameCallback=null,frameSerial=0,frameTime=null
+ function frameKey(){
+  if(window.clipActive||!video.requestVideoFrameCallback)return video.currentTime
+  if(frameCallback===null){
+   const generation=epoch
+   const next=()=>{
+    if(generation!==epoch)return
+    frameSerial++;frameTime=performance.now()
+    frameCallback=video.requestVideoFrameCallback(next)
+   }
+   frameCallback=video.requestVideoFrameCallback(next)
+  }
+  return frameTime===null?video.currentTime:'frame-'+frameSerial
+ }
+ function reset(){
+  if(frameCallback!==null)video.cancelVideoFrameCallback?.(frameCallback)
+  frameCallback=null;frameSerial=0;frameTime=null
+  samples=0;lateFrames=0;completionTimes.length=0;lastFrame=-1;$('inference').textContent='Жду первый кадр';traffic.detach();epoch++;tracks=[];serial=0;last=-Infinity;layer=null;failed=false}
+ let weights,modelWidth,modelHeight,requestedShape
  function resolution(file){
   const choice=$('detectSize').value
   return choice==='640'||(choice!=='320'&&file)?640:320
  }
- function shape(size,w,h){
+ function shape(size,w,h,balanced=false){
   if(size!==320||!w||!h)return [size,size]
   const short=size*Math.min(w,h)/Math.max(w,h)
-  const pad=short<=192?192:short<=256?256:size
+  const pad=!balanced&&short<=192?192:short<=256?256:size
   return w<h?[pad,size]:[size,pad]
  }
  async function init(size,width=size,height=size){
@@ -386,7 +412,7 @@ const sceneVision=(()=>{
   pending=new Promise(resolve=>{finish=resolve})
   try{
    const requested=resolution(file)
-   const dims=shape(requested,video.videoWidth,video.videoHeight)
+   const dims=shape(requested,video.videoWidth,video.videoHeight,!file&&$('detectSize').value==='auto')
    const key=dims.join('x')
    if(model&&requestedShape!==key){
     layer=null;tracks=[];traffic.detach()
@@ -395,18 +421,18 @@ const sceneVision=(()=>{
     if(id!==epoch)return
    }
    if(!model){
-    requestedSize=requested;requestedShape=key
+    requestedShape=key
     $('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Загружаю детектор машин…'
     try{
      const loaded=await timeout(init(requested,...dims),45000,'YOLO')
      if(id!==epoch){await loaded.session.release?.();return}
-     model=loaded.session;modelSize=loaded.size;modelWidth=loaded.width;modelHeight=loaded.height
+     model=loaded.session;modelWidth=loaded.width;modelHeight=loaded.height
     }
     catch{if(id!==epoch)return;model=await timeout(backup(),45000,'Резервная модель не загрузилась')}
    }
    if(id!==epoch)return
    const began=performance.now()
-   lastFrame=video.currentTime
+   lastFrame=frameKey()
    if(!samples)$('carsHUD').textContent='Модель загружена · анализ первого кадра…'
    // The live renderer reads video directly. Only file isolation needs the stored image.
    const frame=capture ||= document.createElement('canvas')
@@ -433,15 +459,14 @@ const sceneVision=(()=>{
    }
    samples++
    lateFrames=!file&&expired(stamp,began,stamp)?lateFrames+1:0
-   const rate=previousStamp!=null&&stamp>previousStamp?(1000/(stamp-previousStamp)).toFixed(1)+' кадр/с · ':''
-   previousStamp=stamp
+   const rate=detectorRate(stamp)
    $('inference').textContent='Обработано '+samples+' · '+rate+Math.round(stamp-began)+' мс'
    $('inference').style.color='#64efbf'
    $('carView').disabled=!layer.mask
    const task=traffic.update(layer,frame,file?video.currentTime:now/1000,file)
    if(file)await task
    if(id!==epoch)return
-   $('carsHUD').textContent=$('status').textContent=(model.detect?'Резерв · только рамки · ':'YOLO '+modelSize+' · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
+   $('carsHUD').textContent=$('status').textContent=(model.detect?'Резерв · только рамки · ':'YOLO '+modelWidth+'×'+modelHeight+' · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
    $('sceneInfo').textContent='В кадре · '+layer.items.length+'   /   '+Math.round(stamp-last)+' мс'
   }catch(e){if(id===epoch){failed=true;model=null;$('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error("Не удалось запустить детектор транспорта. Проверь интернет.")}}
   finally{busy=false;finish()}
@@ -453,11 +478,13 @@ const sceneVision=(()=>{
    ctx.save();ctx.fillStyle='#ffcb56';ctx.fillRect(0,H*Number($('gateLine').value)/100,W,3);ctx.restore()
   }
   const now=performance.now()
-  if(!window.clipActive&&!busy&&!failed&&now-last>=16&&video.readyState>=2&&video.currentTime!==lastFrame)run(now)
+  const key=frameKey()
+  if(!window.clipActive&&!busy&&!failed&&now-last>=16&&video.readyState>=2&&key!==lastFrame)run(now)
   const stale=layer&&!window.clipActive&&(layer.width!==W||layer.height!==H||expired(now,layer.started,stamp))
   if(stale&&!failed){
-   const note=lateFrames<2?'Жду свежий кадр':
-    modelSize===640&&!model?.detect&&requestedSize===640?'Камера опережает анализ · выбери 320':
+   const note=frameTime!=null&&now-frameTime>1500?'Камера перестала передавать кадры':
+    lateFrames<2?'Жду свежий кадр':
+    !model?.detect&&$('detectSize').value!=='320'?'Анализ отстаёт · выбери «Быстрее»':
     'Анализ отстаёт · устаревшие маски скрыты'
    if($('carsHUD').textContent!==note)$('carsHUD').textContent=note
   }
@@ -468,8 +495,8 @@ const sceneVision=(()=>{
   const {items,mask,dx,dy,sw,sh}=layer,m=$('mirror').checked
   ctx.save();if(m){ctx.translate(W,0);ctx.scale(-1,1)}
   const view=mask?$('carView').value:'boxes'
-  if(items.length&&!window.clipActive&&video.readyState>=2&&layer.checkedTime!==video.currentTime){
-   layer.checkedTime=video.currentTime
+  if(items.length&&!window.clipActive&&video.readyState>=2&&layer.checkedTime!==key){
+   layer.checkedTime=key
    const current=gray(video)
    const cut=sceneChanged(layer.ref,current)
    for(const a of items){
@@ -516,7 +543,7 @@ const sceneVision=(()=>{
  function expired(now,start,end){
   return now-start>850 || now-end>Math.min(460,Math.max(120,(end-start)*1.3+45))
  }
- return {draw,reset,decode,run,motion,reliable,follow,expired,resolution,sceneChanged,shape}
+ return {draw,reset,decode,run,motion,reliable,follow,expired,resolution,sceneChanged,shape,frameKey,detectorRate}
 })()
 
 // The pinned Holistic 0.5.1675471629 bundle maps world_landmarks to "za".
@@ -938,7 +965,7 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.3.5':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.3.6':defaultTitle
  $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
 }

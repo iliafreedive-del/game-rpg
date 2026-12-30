@@ -43,6 +43,8 @@ def main():
     p.add_argument('model', type=Path, help='pinned yolo11n-seg.onnx')
     p.add_argument('dist', type=Path, help='onnxruntime-web 1.22.0 dist folder')
     p.add_argument('--browser')
+    p.add_argument('--clip-test', action='store_true',
+                   help='Analyze the same short clip after the soak test, then restart camera')
     p.add_argument('--seconds', type=int, default=3600)
     p.add_argument('--phase', type=int, default=180)
     args = p.parse_args()
@@ -106,7 +108,31 @@ def main():
                 last_result = now
             if errors or now-last_result > 60 or 'Сбой' in row['status']:
                 raise RuntimeError(errors or row['status'])
+        if args.clip_test:
+            page.select_option('#detectSize','auto')
+            page.set_input_files('#clip',args.video)
+            page.click('#analyzeClip')
+            page.wait_for_function("""() => {
+              const info=document.getElementById('clipInfo').textContent
+              return info.startsWith('Готово')||info.startsWith('Разбор остановлен')
+            }""",timeout=300000)
+            summary=page.locator('#clipInfo').text_content()
+            if not summary.startswith('Готово') or page.locator('#clipProgress').evaluate('el=>el.value')!=100:
+                raise RuntimeError(summary)
+            if '640×640' not in page.locator('#carsHUD').text_content():
+                raise RuntimeError('File not analyzed in full detail')
+            page.click('#camera')
+            page.wait_for_function("() => !window.clipActive")
+            if page.locator('#detectSize').is_disabled():
+                raise RuntimeError('Resolution control still locked')
+            page.click('#start')
+            page.wait_for_function("() => document.getElementById('carsHUD').textContent.includes('256×320')",
+                                   timeout=90000)
+            if errors:
+                raise RuntimeError(errors)
+            print(json.dumps(dict(clip=summary,resumed=True),ensure_ascii=False),flush=True)
         page.click('#camera')
+        page.wait_for_function("() => !document.getElementById('video').srcObject")
         if not total or page.evaluate("document.getElementById('video').srcObject!==null"):
             raise RuntimeError('No measurements or camera still attached')
         browser.close()

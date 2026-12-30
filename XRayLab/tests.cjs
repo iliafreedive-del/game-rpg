@@ -525,3 +525,39 @@ test('partial lens obstruction invalidates tracks when most edges vanish',()=>{
  assert.equal(sceneChanged(stripes,covered),true)
  assert.equal(sceneChanged(stripes,stripes),false)
 })
+test('one camera presentation counts once even when the playback clock advances',()=>{
+ const h=visionHarness(),v=h.evalIn('sceneVision'),video=h.elements.video
+ let next,count=0,cancelled=null
+ video.requestVideoFrameCallback=fn=>{next=fn;return ++count}
+ video.cancelVideoFrameCallback=id=>{cancelled=id}
+ v.frameKey();v.frameKey()
+ assert.equal(count,1)
+ next()
+ const first=v.frameKey()
+ video.currentTime+=.02
+ assert.equal(v.frameKey(),first)
+ next()
+ assert.notEqual(v.frameKey(),first)
+ v.reset()
+ assert.equal(cancelled,3)
+ next()
+ assert.equal(count,3)
+ h.evalIn('window.clipActive=true')
+ assert.equal(v.frameKey(),video.currentTime)
+ assert.equal(count,3)
+})
+test('balanced input adds context without stretching the image',()=>{
+ const {shape}=visionHarness().evalIn('sceneVision')
+ assert.deepEqual([...shape(320,720,1280,true)],[256,320])
+ assert.deepEqual([...shape(320,1280,720,true)],[320,256])
+ assert.deepEqual([...shape(320,720,1280,false)],[192,320])
+ assert.deepEqual([...shape(640,720,1280,true)],[640,640])
+})
+test('rate uses completed results and never joins two sessions',()=>{
+ const v=visionHarness().evalIn('sceneVision')
+ assert.equal(v.detectorRate(0),'')
+ assert.equal(v.detectorRate(100),'10.0 кадр/с · ')
+ assert.equal(v.detectorRate(400),'5.0 кадр/с · ')
+ v.reset()
+ assert.equal(v.detectorRate(2000),'')
+})
