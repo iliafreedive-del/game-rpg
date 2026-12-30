@@ -215,11 +215,25 @@ const sceneVision=(()=>{
   return assign(found)
  }
  function assign(found){
-  const pool=tracks.slice()
+  // Match strongest pairs first, independently of confidence ordering.
+  const pairs=[],matches=new Map(),used=new Set()
+  for(const a of found)for(const b of tracks){
+   if(a.k!==b.k)continue
+   const age=1+(b.misses||0),dx=age*b.vx,dy=age*b.vy
+   const predicted={x:b.x+dx,r:b.r+dx,y:b.y+dy,b:b.b+dy}
+   const score=Math.max(iou(a,b)*.72,iou(a,predicted))/age**.35
+   if(score>.23)pairs.push({a,b,score})
+  }
+  for(const {a,b} of pairs.sort((u,v)=>v.score-u.score)){
+   if(matches.has(a)||used.has(b))continue
+   matches.set(a,b);used.add(b)
+  }
+  const pool=tracks.filter(b=>!used.has(b))
   for(const a of found){
-   let best=.23,index=-1
-   pool.forEach((b,j)=>{if(a.k===b.k&&iou(a,b)>best){best=iou(a,b);index=j}})
-   const old=index<0?null:pool.splice(index,1)[0]
+   const old=matches.get(a)
+   const dt=2*(1+(old?.misses||0))
+   a.vx=old?.vx!=null ? .25*old.vx+.75*(a.x+a.r-old.x-old.r)/dt:0
+   a.vy=old?.vy!=null ? .25*old.vy+.75*(a.y+a.b-old.y-old.b)/dt:0
    a.confirmed=!!old?.confirmed&&!old.misses
    a.strong=a.score>=.84?(old&&!old.misses?old.strong||0:0)+1:0
    a.id=old?old.id:++serial
@@ -815,7 +829,7 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.3.0':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.3.1':defaultTitle
  $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
 }
@@ -831,3 +845,99 @@ window.addEventListener('hashchange',()=>{if(window.location?.hash==='#cars')sel
 $('carView').onchange=$('lineVisible').onchange=()=>{
  if(mode==='objects'&&window.clipActive&&running)draw({})
 }
+
+// Store-only ZIP, UTF-8 filenames, no upload or remote script required.
+function datasetZip(entries){
+ const parts=[],directory=[],encoder=new TextEncoder()
+ let offset=0,size=0
+ for(const [name,bytes] of entries){
+  const n=encoder.encode(name),data=typeof bytes==='string'?encoder.encode(bytes):bytes
+  let crc=-1
+  for(const byte of data){
+   crc^=byte
+   for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)
+  }
+  const header=new Uint8Array(30),v=new DataView(header.buffer)
+  v.setUint32(0,0x04034b50,true);v.setUint16(4,20,true);v.setUint16(6,2048,true)
+  v.setUint16(12,33,true);v.setUint32(14,~crc,true)
+  v.setUint32(18,data.length,true);v.setUint32(22,data.length,true);v.setUint16(26,n.length,true)
+  const record=new Uint8Array(46),d=new DataView(record.buffer)
+  d.setUint32(0,0x02014b50,true);d.setUint16(4,20,true);record.set(header.subarray(4),6);d.setUint32(42,offset,true)
+  parts.push(header,n,data);directory.push(record,n)
+  offset+=30+n.length+data.length;size+=46+n.length
+ }
+ const end=new Uint8Array(22),v=new DataView(end.buffer)
+ v.setUint32(0,0x06054b50,true);v.setUint16(8,entries.length,true);v.setUint16(10,entries.length,true)
+ v.setUint32(12,size,true);v.setUint32(16,offset,true)
+ return new Blob([...parts,...directory,end],{type:'application/zip'})
+}
+function sampleRect(a,b){
+ const w=Math.abs(a.x-b.x),h=Math.abs(a.y-b.y)
+ return w<.015||h<.015?null:[(a.x+b.x)/2,(a.y+b.y)/2,w,h]
+}
+function setupSamples(){
+ const canvas=$('sampleCanvas'),g=canvas.getContext?.('2d'),status=$('sampleStatus'),samples=[]
+ let photo,boxes=[],start
+ function paint(extra){
+  g.drawImage(photo,0,0);g.strokeStyle='#00ffc5';g.lineWidth=Math.max(2,canvas.width/240)
+  for(const [x,y,w,h] of extra?[...boxes,extra]:boxes)g.strokeRect((x-w/2)*canvas.width,(y-h/2)*canvas.height,w*canvas.width,h*canvas.height)
+ }
+ function capture(src,w,h){
+  if(!w||!h){status.textContent='Сначала включи камеру';return}
+  if(photo&&!confirm('Заменить несохранённый кадр?'))return
+  const k=Math.min(1,1280/Math.max(w,h))
+  photo=document.createElement('canvas')
+  canvas.width=photo.width=Math.round(k*w);canvas.height=photo.height=Math.round(k*h)
+  photo.getContext('2d').drawImage(src,0,0,photo.width,photo.height)
+  boxes=[];start=null;$('sampleEditor').hidden=false;paint();status.textContent='Обведи коробки или подтверди их отсутствие'
+ }
+ $('sampleCamera').onclick=()=>{
+  if(!running||demo||video.readyState<2){status.textContent='Включи камеру или выбери фото';return}
+  capture(video,video.videoWidth,video.videoHeight)
+ }
+ $('sampleFile').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return
+  const url=URL.createObjectURL(file)
+  try{const img=new Image();img.src=url;await img.decode();capture(img,img.naturalWidth,img.naturalHeight)}
+  catch{status.textContent='Не удалось прочитать фото. Попробуй JPEG.'}
+  finally{URL.revokeObjectURL(url);e.target.value=''}
+ }
+ function point(e){
+  const r=canvas.getBoundingClientRect()
+  return {x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)}
+ }
+ canvas.onpointerdown=e=>{if(e.isPrimary){canvas.setPointerCapture(e.pointerId);start=point(e)}}
+ canvas.onpointermove=e=>{if(start&&e.isPrimary)paint(sampleRect(start,point(e)))}
+ canvas.onpointercancel=()=>{start=null;paint()}
+ canvas.onpointerup=e=>{
+  if(!start||!e.isPrimary)return
+  const rect=sampleRect(start,point(e));start=null
+  if(rect)boxes.push(rect)
+  paint();status.textContent='Рамок · '+boxes.length
+ }
+ $('undoBox').onclick=()=>{boxes.pop();paint();status.textContent='Рамок · '+boxes.length}
+ function update(){
+  $('exportBoxes').disabled=$('removeSample').disabled=!samples.length
+  $('exportBoxes').textContent='Скачать ZIP · '+samples.length
+  status.textContent='Сохранено в памяти вкладки · '+samples.length+' из 50. Скачай архив до закрытия.'
+ }
+ function save(negative){
+  if(samples.length>=50){status.textContent='Лимит 50 кадров. Скачай архив и перезагрузи страницу.';return}
+  if(negative&&boxes.length){status.textContent='Сначала убери рамки';return}
+  if(!negative&&!boxes.length){status.textContent='Сначала обведи коробку';return}
+  const jpeg=photo.toDataURL('image/jpeg',.92).split(',')[1]
+  samples.push([Uint8Array.from(atob(jpeg),c=>c.charCodeAt(0)),boxes.map(r=>'0 '+r.map(x=>x.toFixed(7)).join(' ')).join('\n')])
+  photo=null;start=null;$('sampleEditor').hidden=true;update()
+ }
+ $('saveBoxes').onclick=()=>save(false)
+ $('noBoxes').onclick=()=>save(true)
+ $('removeSample').onclick=()=>{samples.pop();update()}
+ $('exportBoxes').onclick=()=>{
+  const files=[['classes.txt','box\n']]
+  samples.forEach(([jpg,label],i)=>files.push(['images/'+i+'.jpg',jpg],['labels/'+i+'.txt',label]))
+  const link=document.createElement('a')
+  link.download='boxes-'+Date.now()+'.zip';link.href=URL.createObjectURL(datasetZip(files));link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+ }
+}
+setupSamples()

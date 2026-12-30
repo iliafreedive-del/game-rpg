@@ -394,3 +394,19 @@ test('rectangles alone cannot emit package labels',()=>{
  const src=fs.readFileSync(path.join(__dirname,'vision.js'),'utf8')
  assert.doesNotMatch(src,/cartons\(|Коробка\?/)
 })
+test('vehicle ID follows motion through a missed detection',()=>{
+ const h=visionHarness()
+ assert.equal(h.evalIn(`(()=>{
+  function cars(xs){
+   const t=new Float32Array(116*8400)
+   xs.forEach((x,i)=>{t[i]=x;t[8400+i]=150;t[16800+i]=t[25200+i]=60;t[50400+i]=.95-i*.05})
+   return sceneVision.decode(t).map(a=>a.id).join(',')
+  }
+  return [cars([100,300]),cars([126,274]),cars([248]),cars([222,178])].join('|')
+ })()`),'1,2|1,2|2|2,1')
+})
+test('box annotation handles reverse drag and rejects taps',()=>{
+ const h=visionHarness()
+ assert.equal(h.evalIn('JSON.stringify(sampleRect({x:.75,y:1},{x:.25,y:0}))'),'[0.5,0.5,0.5,1]')
+ assert.equal(h.evalIn('sampleRect({x:0,y:0},{x:0,y:0})'),null)
+})
