@@ -168,23 +168,36 @@ const sceneVision=(()=>{
   return out
  }
  // Match small patches against the original detection, never accumulate drift.
- function motion(ref,current,a){
+ function motion(ref,current,a,track={}){
+  const cx=track.matchX||0,cy=track.matchY||0
   const l=Math.max(1,a.x),t=Math.max(1,a.y),r=Math.min(127,a.r),b=Math.min(127,a.b)
   const sx=Math.max(1,Math.floor((r-l)/22)),sy=Math.max(1,Math.floor((b-t)/22))
+  const total=Math.ceil((r-l)/sx)*Math.ceil((b-t)/sy)
   let best={x:0,y:0,error:Infinity}
   function check(x,y){
-   let n=0,sum=0,total=0
+   if(Math.abs(x)>20||Math.abs(y)>20)return
+   const penalty=.45*(Math.abs(x-cx)+Math.abs(y-cy))+.2*(Math.abs(x)+Math.abs(y))
+   const limit=(best.error-penalty)*total
+   if(limit<=0)return
+   let n=0,sum=0
    for(let j=t;j<b;j+=sy)for(let i=l;i<r;i+=sx){
-    total++
     if(i+x<0||j+y<0||i+x>=128||j+y>=128)continue
     sum+=Math.abs(ref[j*128+i]-current[(j+y)*128+i+x]);n++
+    if(sum>=limit)return
    }
-   const error=sum/n+.65*(Math.abs(x)+Math.abs(y))
+   const error=sum/n+penalty
    if(n>=total*.75&&error<best.error)best={x,y,error}
   }
-  check(0,0)
+  check(cx,cy)
   if(best.error>5){
-   for(let y=-8;y<=8;y+=2)for(let x=-8;x<=8;x+=2)check(x,y)
+   // First search near the last offset. Always compare with the original pixels.
+   if(track.mx!=null){
+    for(let y=cy-2;y<=cy+2;y++)for(let x=cx-2;x<=cx+2;x++)check(x,y)
+   }
+   if(best.error>12){
+    check(0,0)
+    for(let y=cy-8;y<=cy+8;y+=2)for(let x=cx-8;x<=cx+8;x+=2)check(x,y)
+   }
    const p=best
    for(let y=p.y-1;y<=p.y+1;y++)for(let x=p.x-1;x<=p.x+1;x++)check(x,y)
   }
@@ -194,6 +207,7 @@ const sceneVision=(()=>{
   if(d.error>32){a.gone=true;return}
   a.weak=d.error>23?(a.weak||0)+1:0
   if(a.weak>=2){a.gone=true;return}
+  if(!a.weak){a.matchX=d.x;a.matchY=d.y}
   const x=d.x/128,y=d.y/128
   const alpha=a.mx==null||Math.hypot(x-a.mx,y-a.my)>.025?1:.55
   a.mx=(a.mx||0)*(1-alpha)+x*alpha
@@ -373,7 +387,7 @@ const sceneVision=(()=>{
    const current=gray(video)
    for(const a of items){
     if(a.gone)continue
-    follow(a,motion(layer.ref,current,a.region))
+    follow(a,motion(layer.ref,current,a.region,a))
    }
   }
   if(view==='binary'||view==='isolate'){
@@ -836,7 +850,7 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.3.3':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.3.4':defaultTitle
  $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
 }

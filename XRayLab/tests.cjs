@@ -433,3 +433,21 @@ test('unmirrored preview expands and returns without restarting camera',()=>{
  h.elements.exitWide.onclick()
  assert.equal(h.elements.exitWide.hidden,true)
 })
+test('mask pans past original search radius, reverses and clears on cut',()=>{
+ const {motion,follow}=visionHarness().evalIn('sceneVision')
+ const rect={x:32,y:32,r:76,b:76}, a={}
+ function pattern(offset){
+  const buf=new Uint8Array(16384)
+  for(let y=32;y<76;y++)for(let x=32;x<76;x++)buf[y*128+x+offset]=90+(x*43+y*17)%161
+  return buf
+ }
+ const ref=pattern(0)
+ for(const x of [4,6,8,10,12,14,12,10,8,6,4,2,0]){
+  const d=motion(ref,pattern(x),rect,a)
+  assert.equal(d.x,x)
+  follow(a,d)
+  assert.ok(!a.gone)
+ }
+ follow(a,motion(ref,new Uint8Array(16384),rect,a))
+ assert.ok(a.gone)
+})
