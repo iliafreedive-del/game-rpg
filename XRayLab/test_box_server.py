@@ -74,3 +74,23 @@ class FrameTest(unittest.TestCase):
         Image.new('RGB', (1281, 50)).save(buf, 'JPEG')
         with self.assertRaises(ValueError):
             analyze_frame(buf.getvalue(), {'a': None}, 'a', .7)
+
+class DeviceTest(unittest.TestCase):
+    def test_auto(self):
+        from box_server import choose_provider, PROVIDERS
+        self.assertEqual(choose_provider('auto', list(PROVIDERS.values())), PROVIDERS['cuda'])
+        self.assertEqual(choose_provider('auto', ['CPUExecutionProvider']), 'CPUExecutionProvider')
+        with self.assertRaises(ValueError):
+            choose_provider('directml', ['CPUExecutionProvider'])
+
+    def test_trace(self):
+        from box_server import profile_nodes
+        def event(op):
+            return {'cat':'Node','args':{'provider':'CUDAExecutionProvider','op_name':op}}
+        self.assertEqual(profile_nodes([event('MemcpyFromHost'),event('Conv'),{}]),{'CUDAExecutionProvider':1})
+
+    def test_world_boxes(self):
+        import numpy as np
+        from box_server import world_output
+        row = world_output(np.array([[[.1, .6, .2, .4, .3]]]), np.array([[[10, 20, 50, 80]]]))
+        self.assertEqual(list(row[:, 0]), [30, 50, 40, 60, .6, .2, .4, .3])

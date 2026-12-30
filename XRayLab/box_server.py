@@ -76,13 +76,97 @@ def score(pred, truth):
     return hits, len(pred)-hits, len(remaining)
 
 
+PROVIDERS = {'cuda': 'CUDAExecutionProvider', 'directml': 'DmlExecutionProvider',
+             'coreml': 'CoreMLExecutionProvider', 'cpu': 'CPUExecutionProvider'}
+
+
+def choose_provider(device, available):
+    if device == 'auto':
+        return next(v for v in PROVIDERS.values() if v in available)
+    target = PROVIDERS[device]
+    if target not in available:
+        raise ValueError(f'{target} недоступен. Доступны {", ".join(available)}')
+    return target
+
+
+def profile_nodes(events):
+    counts = {}
+    for e in events:
+        attrs = e.get('args', {})
+        name = attrs.get('provider')
+        if e.get('cat') == 'Node' and name and not attrs.get('op_name', '').startswith('Memcpy'):
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def box_prompts(path):
+    """Fixed CLIP B/32 tokens: cardboard box, box, package, shelf, chair."""
+    import numpy as np
+    import onnxruntime as ort
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    text = ort.InferenceSession(str(path), options, providers=[PROVIDERS['cpu']])
+    tokens = [[19845, 2063], [2063], [7053], [10955], [4269]]
+    ids = np.zeros((len(tokens), 77), dtype=np.int64)
+    for i, words in enumerate(tokens):
+        ids[i, :len(words)+2] = [49406, *words, 49407]
+    emb = text.run(['text_embeds'], {'input_ids': ids, 'attention_mask': (ids > 0).astype('int64')})[0]
+    return (emb/np.linalg.norm(emb, axis=1, keepdims=True))[None]
+
+
+def world_output(scores, boxes):
+    import numpy as np
+    if boxes.shape != (1, scores.shape[1], 4) or scores.shape != (1, boxes.shape[1], 5):
+        raise ValueError('Неверные выходы YOLO-World')
+    x, y, r, b = boxes[0].T
+    # Merge only the two box synonyms. Other prompts compete as negatives.
+    s = scores[0].T
+    return np.vstack(((x+r)/2, (y+b)/2, r-x, b-y, np.maximum(s[0], s[1]), s[2:]))
+
+
+def open_session(path, device, extra):
+    import tempfile
+    import numpy as np
+    import onnxruntime as ort
+    provider = choose_provider(device, ort.get_available_providers())
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    if provider == PROVIDERS['directml']:
+        options.enable_mem_pattern = False
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    with tempfile.TemporaryDirectory() as folder:
+        options.enable_profiling = True
+        options.profile_file_prefix = str(Path(folder)/'warmup')
+        providers = [provider] if provider == PROVIDERS['cpu'] else [provider, PROVIDERS['cpu']]
+        session = ort.InferenceSession(str(path), options, providers=providers)
+        session.disable_fallback()
+        try:
+            inp = session.get_inputs()[0]
+            if inp.shape[1:] != [3, 640, 640] or inp.type != 'tensor(float)':
+                raise ValueError('Ожидается RGB float32 [1,3,640,640]')
+            session.run(None, {inp.name: np.zeros((1, 3, 640, 640), dtype=np.float32), **extra})
+        finally:
+            trace = session.end_profiling()
+        nodes = profile_nodes(json.loads(Path(trace).read_bytes()))
+    if device not in ('auto', 'cpu') and not nodes.get(provider):
+        raise RuntimeError(f'{provider} не подтверждён профилем. Узлы: {nodes}')
+    return session, nodes
+
+
 class Detector:
-    def __init__(self, path, index):
-        import onnxruntime as ort
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 2
-        self.session = ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider'])
+    def __init__(self, path, index, device='auto', text=None):
+        self.extra = {'text_features': box_prompts(text)} if text else {}
+        try:
+            self.session, self.nodes = open_session(path, device, self.extra)
+        except Exception as exc:
+            if device != 'auto':
+                raise
+            print(f'Автовыбор не удался: {exc}. Повтор на CPU.', flush=True)
+            self.session, self.nodes = open_session(path, 'cpu', self.extra)
         self.key = self.session.get_inputs()[0].name
+        if self.extra:
+            self.index = 0
+            return
         shape = self.session.get_outputs()[0].shape
         if (self.session.get_inputs()[0].shape != [1, 3, 640, 640] or
                 len(shape) != 3 or shape[0] != 1 or shape[2] != 8400 or not 0 <= index < shape[1]-4):
@@ -97,7 +181,10 @@ class Detector:
         padded = Image.new('RGB', (640, 640), (114, 114, 114))
         padded.paste(image.resize((w, h)), (dx, dy))
         tensor = np.asarray(padded, dtype=np.float32).transpose(2, 0, 1)[None]/255
-        data = self.session.run(None, {self.key: tensor})[0][0]
+        if self.extra:
+            data = world_output(*self.session.run(['scores', 'boxes'], {self.key: tensor, **self.extra}))
+        else:
+            data = self.session.run(None, {self.key: tensor})[0][0]
         scores = data[4+self.index]
         keep = []
         for j in np.argsort(-scores)[:300]:
@@ -167,6 +254,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Host') != f'127.0.0.1:{self.server.server_port}':
             return self.send_error(403)
+        if self.path == '/devices':
+            return self.send(200, json.dumps([m.nodes for m in self.server.models.values()]).encode(), 'application/json')
         if self.path == '/models':
             return self.send(200, json.dumps(list(self.server.models)).encode(), 'application/json')
         if self.path != '/':
@@ -203,12 +292,18 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
+    parser.add_argument('--device', choices=['auto', *PROVIDERS], default='auto')
+    parser.add_argument('--world', nargs=2, metavar=('VISION_ONNX', 'TEXT_ONNX'))
     parser.add_argument('--open', action='store_true')
     parser.add_argument('--model', action='append', nargs=2, metavar=('ONNX', 'CLASS'), default=[])
     args = parser.parse_args()
     with HTTPServer(('127.0.0.1', 8765), Handler) as server:
-        server.models = {f'{i+1}. {Path(path).name} [{idx}]': Detector(path, int(idx))
+        server.models = {f'{i+1}. {Path(path).name} [{idx}]': Detector(path, int(idx), args.device)
                          for i, (path, idx) in enumerate(args.model)}
+        if args.world:
+            server.models['YOLO-World · эксперимент'] = Detector(args.world[0], 0, args.device, args.world[1])
+        for name, model in server.models.items():
+            print(name, model.nodes, flush=True)
         print('http://127.0.0.1:8765', flush=True)
         if args.open:
             import webbrowser

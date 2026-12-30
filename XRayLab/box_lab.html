@@ -10,7 +10,7 @@ button{background:#72f2cc;color:#09221a;cursor:pointer;font-weight:650}button:di
 <h1>Проверка распознавания коробок</h1><article>
 <small>КАМЕРА И ВИДЕО</small>
 <h2>Поиск коробок</h2>
-<p id="notice">Проверяю доступные модели…</p>
+<p id="hardware"></p><p id="notice">Проверяю доступные модели…</p>
 <fieldset id="tools" disabled style="border:0;padding:0;min-width:0">
 <label>Модель <select id="model" style="max-width:100%;padding:10px;font:inherit"></select></label>
 <label>Порог <input id="cut" type="number" step=".01" min=".01" max="1" value=".5" required></label>
@@ -70,7 +70,7 @@ $('form').onsubmit=async e=>{
  finally{$('button').disabled=false}
 }
 const video=$('#source'),screenCanvas=$('#screen'),tools=$('#tools')
-let active=null,report=null
+let active=null,report=null,devices=[]
 function finish(message){
  const job=active
  if(!job)return
@@ -109,7 +109,7 @@ async function start(file){
  const job=active={file,controller:new AbortController()}
  const signal=job.controller.signal
  const index=$('#model').selectedIndex
- report={model:$('#model').selectedOptions[0].textContent,threshold:+$('#cut').value,source:file?'video':'camera',frames:[]}
+ report={warmupNodes:devices[index],model:$('#model').selectedOptions[0].textContent,threshold:+$('#cut').value,source:file?'video':'camera',frames:[]}
  tools.disabled=true;$('#stop').disabled=false;$('#report').disabled=true
  $('#progress').hidden=!file;$('#progress').value=0
  $('#stats').textContent='';screenCanvas.hidden=true
@@ -186,8 +186,15 @@ $('#report').onclick=()=>{
  a.href=URL.createObjectURL(new Blob([JSON.stringify(report)],{type:'application/json'}))
  a.download='box-frames.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
 }
-fetch('/models').then(r=>r.json()).then(names=>{
+function hardware(){
+ const nodes=devices[$('#model').selectedIndex]||{}
+ $('#hardware').textContent=devices.length?'Узлы пробного запуска · '+(Object.entries(nodes).map(([k,v])=>k.replace('ExecutionProvider','')+' '+v).join(' / ')||'нет данных'):''
+}
+$('#model').onchange=hardware
+Promise.all(['/models','/devices'].map(path=>fetch(path).then(r=>r.json()))).then(([names,profiles])=>{
+ devices=profiles
  for(const name of names)add($('#model'),'option',name)
+ hardware()
  tools.disabled=!names.length
  $('#notice').textContent=names.length?'Анализ выполняется на этом компьютере.':'Нужна модель ONNX. Без неё доступна проверка архива ниже.'
 }).catch(()=>$('#notice').textContent='Нет связи с локальным сервером')
