@@ -56,11 +56,12 @@ $('form').onsubmit=async e=>{
    add(card,'b','Найдено верно '+m.tp+' · пропущено '+m.fn+' · ложных '+m.fp)
    add(card,'p','Точность '+percent(m.precision)+' · полнота '+percent(m.recall)+' · '+m.mean_ms+' мс/кадр')
    const d=add(card,'details','');add(d,'summary','Результат по кадрам')
+   add(d,'p','IoU показывает лучшее совпадение для каждой размеченной коробки. 100% — точное совпадение, прочерк — нет разметки коробок.')
    const t=add(d,'table',''),head=add(t,'tr','')
-   for(const h of ['Кадр','Верно','Пропуски','Ложные','мс'])add(head,'th',h)
+   for(const h of ['Кадр','Верно','Пропуски','Ложные','мс','IoU'])add(head,'th',h)
    for(const f of m.frames){
     const tr=add(t,'tr','')
-    for(const v of [f.id,f.tp,f.fn,f.fp,f.ms])add(tr,'td',v)
+    for(const v of [f.id,f.tp,f.fn,f.fp,f.ms,f.best_iou.map(percent).join(' · ')||'—'])add(tr,'td',v)
    }
   }
   const link=add(out,'a','Скачать отчёт JSON')

@@ -66,6 +66,11 @@ def iou(a, b):
     return inter / max(1e-12, area(a)+area(b)-inter)
 
 
+def best_overlaps(pred, truth):
+    """Diagnostic only. A single prediction can overlap several labels."""
+    return [round(max((iou(b, label) for _, b in pred), default=0.), 4) for label in truth]
+
+
 def score(pred, truth):
     remaining = list(truth)
     for _, box in sorted(pred, reverse=True):
@@ -226,7 +231,8 @@ def evaluate(raw, models, threshold):
             row['tp'] += tp
             row['fp'] += fp
             row['fn'] += fn
-            row['frames'].append(dict(id=i, tp=tp, fp=fp, fn=fn, ms=ms, predictions=pred, truth=truth))
+            row['frames'].append(dict(id=i, tp=tp, fp=fp, fn=fn, ms=ms, predictions=pred, truth=truth,
+                                      best_iou=best_overlaps(pred, truth)))
     for row in report['models'].values():
         tp, fp, fn = row['tp'], row['fp'], row['fn']
         row['precision'] = tp/(tp+fp) if tp+fp else None

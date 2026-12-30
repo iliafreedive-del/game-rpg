@@ -1,0 +1,5 @@
+-r requirements-train.txt
+onnx==1.17.0
+ultralytics==8.3.170
+torch==2.6.0
+torchvision==0.21.0
