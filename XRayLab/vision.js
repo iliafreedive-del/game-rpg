@@ -329,7 +329,7 @@ const sceneVision=(()=>{
   return found
  }
  function reliable(a){
-  if(a.k===0)return a.confirmed?a.score>=.76:a.strong>=3
+  if(a.k===0||a.k===4)return a.confirmed?a.score>=.76:a.strong>=3
   // Avoid one-frame guesses on clutter, especially cupboards mistaken for fridges.
   if([2,3,5,7].includes(a.k))return a.score>=(a.confirmed||a.hits>=2 ? .45 : .52)
   if(a.k===72)return a.score>=(a.confirmed ? .73:.84)&&a.hits>=2
@@ -965,7 +965,7 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.3.6':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.3.7':defaultTitle
  $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
 }

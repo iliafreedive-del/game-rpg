@@ -561,3 +561,18 @@ test('rate uses completed results and never joins two sessions',()=>{
  v.reset()
  assert.equal(v.detectorRate(2000),'')
 })
+test('a single plane guess at a traffic light cannot create a label',()=>{
+ const {decode}=visionHarness().evalIn('sceneVision')
+ const n=2100
+ function aircraft(score){
+  const data=new Float32Array(116*n)
+  data[0]=data[n]=150;data[2*n]=90;data[3*n]=50;data[8*n]=score
+  return decode(data,n)[0]?.confirmed
+ }
+ assert.equal(aircraft(.845),false)
+ aircraft(0)
+ assert.equal(aircraft(.96),false)
+ assert.equal(aircraft(.95),false)
+ assert.equal(aircraft(.90),true)
+ assert.equal(aircraft(.78),true)
+})
