@@ -1,0 +1,53 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XRay Lab · Проверка коробок</title>
+<style>
+*{box-sizing:border-box}body{max-width:900px;margin:6vh auto;padding:0 18px;background:#091116;color:#e0eef4;font:16px/1.5 system-ui}
+small,b{color:#77f3cb}h1{font-size:clamp(25px,5vw,39px);margin:8px 0}form,article{background:#121f28;border:1px solid #284353;padding:20px;border-radius:16px;margin:20px 0}
+input,button,a{font:inherit;max-width:100%;margin:8px 0;padding:10px;border:1px solid #365666;background:#182b36;color:inherit;border-radius:9px}
+button{background:#72f2cc;color:#09221a;cursor:pointer;font-weight:650}button:disabled{opacity:.5}label{display:block}table{width:100%;text-align:left;font-size:14px}td{border-top:1px solid #345160;padding:6px 0}summary{cursor:pointer}a{display:inline-block}p{color:#b4cad5}h2{overflow-wrap:anywhere}
+</style>
+<small>XRAY LAB　 /　 ЛОКАЛЬНЫЙ АНАЛИЗ</small>
+<h1>Проверка распознавания коробок</h1>
+<p>Выбери ZIP из раздела «Коробки · собрать примеры». Обработка идёт на этом компьютере.</p>
+<form><label>Архив с разметкой<br><input type="file" id="archive" accept=".zip" required></label>
+<label>Порог уверенности <input id="threshold" type="number" step=".01" min=".01" max="1" value=".5" required></label>
+<button>Проверить архив и модели</button></form>
+<div role="status" id="state"></div><section></section>
+<script>
+const $=q=>document.querySelector(q),out=$('section')
+function add(p,tag,value){
+ const e=document.createElement(tag);e.textContent=value;p.append(e);return e
+}
+let url
+$('form').onsubmit=async e=>{
+ e.preventDefault();out.replaceChildren();if(url)URL.revokeObjectURL(url)
+ $('button').disabled=true;$('#state').textContent='Проверяю разметку и запускаю доступные модели…'
+ try{
+  const file=$('#archive').files[0]
+  if(file.size>64*1024**2)throw Error('Архив больше 64 МиБ')
+  const response=await fetch('/evaluate',{method:'POST',headers:{'Content-Type':'application/zip','X-Threshold':$('#threshold').value},body:file})
+  const r=await response.json()
+  if(!response.ok)throw Error(r.error)
+  $('#state').textContent='Кадров '+r.frames+' · размечено коробок '+r.boxes+' · кадров без коробок '+r.negatives+' · порог '+r.threshold
+  if(!Object.keys(r.models).length)add(out,'p','Разметка проверена. Модели не подключены. Для сравнения запусти сервер с параметром --model.')
+  const percent=x=>x==null?'нет данных':(100*x).toFixed(1)+'%'
+  for(const [name,m] of Object.entries(r.models)){
+   const card=add(out,'article','')
+   add(card,'h2',name)
+   add(card,'b','Найдено верно '+m.tp+' · пропущено '+m.fn+' · ложных '+m.fp)
+   add(card,'p','Точность '+percent(m.precision)+' · полнота '+percent(m.recall)+' · '+m.mean_ms+' мс/кадр')
+   const d=add(card,'details','');add(d,'summary','Результат по кадрам')
+   const t=add(d,'table',''),head=add(t,'tr','')
+   for(const h of ['Кадр','Верно','Пропуски','Ложные','мс'])add(head,'th',h)
+   for(const f of m.frames){
+    const tr=add(t,'tr','')
+    for(const v of [f.id,f.tp,f.fn,f.fp,f.ms])add(tr,'td',v)
+   }
+  }
+  const link=add(out,'a','Скачать отчёт JSON')
+  url=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}))
+  link.href=url;link.download='box-report.json'
+ }catch(err){$('#state').textContent='Ошибка проверки · '+err.message}
+ finally{$('button').disabled=false}
+}
+</script></html>

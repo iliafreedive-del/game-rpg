@@ -1,0 +1,186 @@
+"""Loopback-only evaluation of XRay Lab ZIP exports and local YOLO detection models."""
+import argparse
+import io
+import json
+import math
+import re
+import time
+import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+from PIL import Image
+
+LIMIT = 64 * 1024**2
+
+
+def corners(x, y, w, h):
+    return x-w/2, y-h/2, x+w/2, y+h/2
+
+
+def labels(text):
+    result = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != 5 or fields[0] != '0':
+            raise ValueError('Ожидается класс 0 и четыре координаты')
+        x, y, w, h = map(float, fields[1:])
+        box = corners(x, y, w, h)
+        if not (w > 0 and h > 0 and all(-1e-6 <= v <= 1.000001 for v in box)):
+            raise ValueError('Рамка выходит за границы кадра')
+        if box in result or len(result) >= 100:
+            raise ValueError('Повторы или слишком много рамок')
+        result.append(box)
+    return result
+
+
+def read_zip(raw):
+    if len(raw) > LIMIT:
+        raise ValueError('Архив больше 64 МиБ')
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        names = z.namelist()
+        ids = sorted(int(m[1]) for n in names if (m := re.fullmatch(r'images/([0-9]{1,6})\.jpg', n)))
+        expected = {'classes.txt'} | {f'images/{i}.jpg' for i in ids} | {f'labels/{i}.txt' for i in ids}
+        if not 1 <= len(ids) <= 50 or set(names) != expected or len(names) != len(expected):
+            raise ValueError('Нужны 1–50 пар JPG и TXT из XRay Lab без лишних файлов')
+        if sum(f.file_size for f in z.infolist()) > LIMIT or any(
+                f.file_size > (5*1024**2 if f.filename.endswith('.jpg') else 16384)
+                or f.compress_type not in (0, 8) or f.flag_bits & 1 for f in z.infolist()):
+            raise ValueError('Недопустимый размер или формат архива')
+        if z.read('classes.txt').strip() != b'box':
+            raise ValueError('Ожидается класс box')
+        for i in ids:
+            truth = labels(z.read(f'labels/{i}.txt').decode())
+            with Image.open(io.BytesIO(z.read(f'images/{i}.jpg')), formats=['JPEG']) as im:
+                if max(im.size) > 1280:
+                    raise ValueError('Размер снимка превышает 1280 пикселей')
+                yield i, im.convert('RGB'), truth
+
+
+def iou(a, b):
+    def area(r):
+        return max(0, r[2]-r[0])*max(0, r[3]-r[1])
+    inter = area((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
+    return inter / max(1e-12, area(a)+area(b)-inter)
+
+
+def score(pred, truth):
+    remaining = list(truth)
+    for _, box in sorted(pred, reverse=True):
+        best = max(remaining, key=lambda b: iou(box, b), default=None)
+        if best and iou(box, best) >= .5:
+            remaining.remove(best)
+    hits = len(truth)-len(remaining)
+    return hits, len(pred)-hits, len(remaining)
+
+
+class Detector:
+    def __init__(self, path, index):
+        import onnxruntime as ort
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 2
+        self.session = ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider'])
+        self.key = self.session.get_inputs()[0].name
+        shape = self.session.get_outputs()[0].shape
+        if (self.session.get_inputs()[0].shape != [1, 3, 640, 640] or
+                len(shape) != 3 or shape[0] != 1 or shape[2] != 8400 or not 0 <= index < shape[1]-4):
+            raise ValueError('Нужен YOLO detect 640 с выходом [1,4+C,8400] и верным индексом класса')
+        self.index = index
+
+    def __call__(self, image, threshold):
+        import numpy as np
+        scale = 640/max(image.size)
+        w, h = [max(1, round(d*scale)) for d in image.size]
+        dx, dy = (640-w)//2, (640-h)//2
+        padded = Image.new('RGB', (640, 640), (114, 114, 114))
+        padded.paste(image.resize((w, h)), (dx, dy))
+        tensor = np.asarray(padded, dtype=np.float32).transpose(2, 0, 1)[None]/255
+        data = self.session.run(None, {self.key: tensor})[0][0]
+        scores = data[4+self.index]
+        keep = []
+        for j in np.argsort(-scores)[:300]:
+            conf = float(scores[j])
+            if conf < threshold:
+                break
+            if not math.isfinite(conf) or conf > 1 or data[4:, j].argmax() != self.index:
+                continue
+            x, y, bw, bh = map(float, data[:4, j])
+            box = corners((x-dx)/w, (y-dy)/h, bw/w, bh/h)
+            if not all(map(math.isfinite, box)):
+                continue
+            box = tuple(max(0, min(1, v)) for v in box)
+            if box[2] > box[0] and box[3] > box[1] and all(iou(box, b) < .5 for _, b in keep):
+                keep.append((conf, box))
+        return keep
+
+
+def evaluate(raw, models, threshold):
+    if not .01 <= threshold <= 1:
+        raise ValueError('Порог должен быть от 0,01 до 1')
+    report = dict(frames=0, boxes=0, negatives=0, threshold=threshold, models={})
+    for i, image, truth in read_zip(raw):
+        report['frames'] += 1
+        report['boxes'] += len(truth)
+        report['negatives'] += int(not truth)
+        for name, predict in models.items():
+            row = report['models'].setdefault(name, dict(tp=0, fp=0, fn=0, frames=[]))
+            start = time.perf_counter()
+            pred = predict(image, threshold)
+            ms = round(1000*(time.perf_counter()-start), 1)
+            tp, fp, fn = score(pred, truth)
+            row['tp'] += tp
+            row['fp'] += fp
+            row['fn'] += fn
+            row['frames'].append(dict(id=i, tp=tp, fp=fp, fn=fn, ms=ms, predictions=pred, truth=truth))
+    for row in report['models'].values():
+        tp, fp, fn = row['tp'], row['fp'], row['fn']
+        row['precision'] = tp/(tp+fp) if tp+fp else None
+        row['recall'] = tp/(tp+fn) if tp+fn else None
+        row['mean_ms'] = round(sum(f['ms'] for f in row['frames'])/report['frames'], 1)
+    return report
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, code, body, mime):
+        self.send_response(code)
+        self.send_header('Content-Type', mime+'; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path != '/':
+            return self.send_error(404)
+        self.send(200, Path(__file__).with_name('box_lab.html').read_bytes(), 'text/html')
+
+    def do_POST(self):
+        host = f'127.0.0.1:{self.server.server_port}'
+        if (self.path != '/evaluate' or self.headers.get('Host') != host or
+                self.headers.get('Origin') != 'http://'+host or self.headers.get('Content-Type') != 'application/zip'):
+            return self.send_error(403)
+        try:
+            n = int(self.headers.get('Content-Length', '0'))
+            if not 0 < n <= LIMIT:
+                raise ValueError('Выберите ZIP до 64 МиБ')
+            result = evaluate(self.rfile.read(n), self.server.models, float(self.headers['X-Threshold'] or '.5'))
+            self.send(200, json.dumps(result, allow_nan=False).encode(), 'application/json')
+        except Exception as exc:
+            self.send(400, json.dumps({'error': str(exc)[:180]}).encode(), 'application/json')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--open', action='store_true')
+    parser.add_argument('--model', action='append', nargs=2, metavar=('ONNX', 'CLASS'), default=[])
+    args = parser.parse_args()
+    with HTTPServer(('127.0.0.1', 8765), Handler) as server:
+        server.models = {f'{i+1}. {Path(path).name} [{idx}]': Detector(path, int(idx))
+                         for i, (path, idx) in enumerate(args.model)}
+        print('http://127.0.0.1:8765', flush=True)
+        if args.open:
+            import webbrowser
+            webbrowser.open('http://127.0.0.1:8765/')
+        server.serve_forever()
