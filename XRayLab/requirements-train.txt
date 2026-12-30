@@ -1,0 +1,2 @@
+-r requirements-box.txt
+onnx>=1.17,<2

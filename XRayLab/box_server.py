@@ -153,6 +153,17 @@ def open_session(path, device, extra):
     return session, nodes
 
 
+def preprocess(image):
+    import numpy as np
+    scale = 640/max(image.size)
+    w, h = [max(1, round(d*scale)) for d in image.size]
+    dx, dy = (640-w)//2, (640-h)//2
+    padded = Image.new('RGB', (640, 640), (114, 114, 114))
+    padded.paste(image.resize((w, h)), (dx, dy))
+    tensor = np.asarray(padded, dtype=np.float32).transpose(2, 0, 1)[None]/255
+    return tensor, w, h, dx, dy
+
+
 class Detector:
     def __init__(self, path, index, device='auto', text=None):
         self.extra = {'text_features': box_prompts(text)} if text else {}
@@ -175,12 +186,7 @@ class Detector:
 
     def __call__(self, image, threshold):
         import numpy as np
-        scale = 640/max(image.size)
-        w, h = [max(1, round(d*scale)) for d in image.size]
-        dx, dy = (640-w)//2, (640-h)//2
-        padded = Image.new('RGB', (640, 640), (114, 114, 114))
-        padded.paste(image.resize((w, h)), (dx, dy))
-        tensor = np.asarray(padded, dtype=np.float32).transpose(2, 0, 1)[None]/255
+        tensor, w, h, dx, dy = preprocess(image)
         if self.extra:
             data = world_output(*self.session.run(['scores', 'boxes'], {self.key: tensor, **self.extra}))
         else:
