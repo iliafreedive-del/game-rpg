@@ -410,3 +410,11 @@ test('box annotation handles reverse drag and rejects taps',()=>{
  assert.equal(h.evalIn('JSON.stringify(sampleRect({x:.75,y:1},{x:.25,y:0}))'),'[0.5,0.5,0.5,1]')
  assert.equal(h.evalIn('sampleRect({x:0,y:0},{x:0,y:0})'),null)
 })
+test('video samples skip small changes and accept distinct scenes',()=>{
+ const h=visionHarness()
+ const different=h.evalIn('sampleDifferent')
+ const p=new Uint8Array([0,5,8,255])
+ assert.equal(different(p,null),true)
+ assert.equal(different(p,new Uint8Array([5,6,9,255])),false)
+ assert.equal(different(p,new Uint8Array([80,30,18,255])),true)
+})

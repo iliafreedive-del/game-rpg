@@ -94,3 +94,19 @@ class DeviceTest(unittest.TestCase):
         from box_server import world_output
         row = world_output(np.array([[[.1, .6, .2, .4, .3]]]), np.array([[[10, 20, 50, 80]]]))
         self.assertEqual(list(row[:, 0]), [30, 50, 40, 60, .6, .2, .4, .3])
+
+class ThresholdTest(unittest.TestCase):
+    def test_sweep_single_pass(self):
+        calls = []
+        def detect(im, threshold):
+            calls.append(threshold)
+            return [(.35, (.25,.25,.75,.75)), (.1, (0,0,.1,.1))]
+        row = evaluate(sample(), {'test':detect}, .35)['models']['test']
+        self.assertEqual(calls, [.05,.05])
+        points = {p['threshold']:p for p in row['sweep']}
+        self.assertEqual(points[.1]['fp'], 3)
+        self.assertEqual(points[.1]['negative_alerts'], 1)
+        self.assertEqual(points[.5]['fn'], 1)
+        for k in ['tp','fp','fn']:
+            self.assertEqual(row[k], points[.35][k])
+        self.assertEqual(len(row['frames'][0]['predictions']), 1)

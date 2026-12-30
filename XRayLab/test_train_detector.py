@@ -43,3 +43,21 @@ class DatasetTests(unittest.TestCase):
         truth = [(0,0,1,1), (.5,0,1,1)]
         self.assertEqual(best_overlaps([], truth), [0,0])
         self.assertEqual(best_overlaps([(.9,(0,0,.5,1))], truth), [.5,0])
+
+    def test_augment_train_only(self):
+        from train_detector import augment
+        from box_server import labels
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            prepare(root, [archive(['red','black'])], archive(['white','orange']))
+            self.assertEqual(augment(root, 6), {'frames':6,'boxes':3})
+            self.assertEqual(len(list((root/'images/val').glob('*.png'))), 2)
+            for path in (root/'labels/train').glob('zoom*.txt'):
+                labels(path.read_text())
+
+    def test_letterbox(self):
+        from box_server import preprocess
+        for size in (320,640):
+            x,w,h,dx,dy = preprocess(Image.new('RGB',(90,120)),size)
+            self.assertEqual(x.shape,(1,3,size,size))
+            self.assertEqual((w,h,dx,dy),(size*3//4,size,size//8,0))

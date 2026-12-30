@@ -829,7 +829,7 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.3.1':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.3.2':defaultTitle
  $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
 }
@@ -875,6 +875,80 @@ function sampleRect(a,b){
  const w=Math.abs(a.x-b.x),h=Math.abs(a.y-b.y)
  return w<.015||h<.015?null:[(a.x+b.x)/2,(a.y+b.y)/2,w,h]
 }
+function sampleDifferent(a,b){
+ if(!b)return true
+ let delta=0
+ for(let i=0;i<a.length;i+=4){
+  delta+=Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])
+ }
+ return delta*4/(a.length*3)>=15
+}
+function setupVideoSamples(capture){
+ const clip=$('sampleVideo'),file=$('sampleMovie'),next=$('sampleNext'),take=$('sampleTake'),note=$('videoNote')
+ let src,version=0,searching=false
+ const history=[]
+ function lock(value){
+  searching=value
+  next.disabled=take.disabled=value
+  clip.controls=!value
+ }
+ file.onchange=()=>{
+  const f=file.files[0];if(!f)return
+  version++;clip.pause()
+  if(src)URL.revokeObjectURL(src)
+  src=URL.createObjectURL(f);history.length=0
+  $('videoEditor').hidden=false
+  note.textContent='Открываю видео…'
+  lock(true);clip.src=src;clip.load()
+ }
+ clip.onloadedmetadata=()=>{
+  if(!Number.isFinite(clip.duration)||clip.duration<=0){note.textContent='Не удалось определить длительность';return}
+  lock(false);note.textContent='Выбери момент или найди отличающийся кадр'
+ }
+ clip.onerror=()=>{lock(true);note.textContent='Браузер не открыл видео. Попробуй MP4 с H.264.'}
+ function signature(){
+  const c=document.createElement('canvas');c.width=24;c.height=18
+  const g=c.getContext('2d');g.drawImage(clip,0,0,24,18)
+  return g.getImageData(0,0,24,18).data
+ }
+ function pick(){
+  clip.pause()
+  if(clip.readyState<2||clip.seeking){note.textContent='Дождись загрузки кадра';return}
+  if(capture(clip,clip.videoWidth,clip.videoHeight)){
+   history.push(signature());if(history.length>50)history.shift()
+   note.textContent='Кадр '+clip.currentTime.toFixed(2)+' с · разметь и сохрани ниже'
+  }
+ }
+ take.onclick=pick
+ next.onclick=async()=>{
+  if(searching)return
+  const token=version
+  clip.pause();lock(true)
+  try{
+   const step=Math.max(.5,clip.duration/120)
+   const start=clip.currentTime
+   for(let i=1;i<=120&&start+i*step<clip.duration;i++){
+    note.textContent='Сравниваю кадры · '+(start+i*step).toFixed(1)+' с'
+    await new Promise((ok,bad)=>{
+     const timer=setTimeout(()=>done(false),8000)
+     function done(success){
+      clearTimeout(timer);clip.removeEventListener('seeked',ready);clip.removeEventListener('emptied',cancel)
+      if(success)ok();else bad(Error('Видео не отвечает'))
+     }
+     function ready(){done(true)}
+     function cancel(){done(false)}
+     clip.addEventListener('seeked',ready);clip.addEventListener('emptied',cancel)
+     clip.currentTime=start+i*step
+    })
+    if(token!==version)return
+    const sig=signature()
+    if(history.every(prev=>sampleDifferent(sig,prev))){pick();return}
+   }
+   note.textContent='До конца ролика новых сцен не найдено. Можно перемотать вручную.'
+  }catch(e){if(token===version)note.textContent='Не удалось прочитать кадр. Перемотай вручную.'}
+  finally{if(token===version&&!clip.error)lock(false)}
+ }
+}
 function setupSamples(){
  const canvas=$('sampleCanvas'),g=canvas.getContext?.('2d'),status=$('sampleStatus'),samples=[]
  let photo,boxes=[],start
@@ -890,7 +964,9 @@ function setupSamples(){
   canvas.width=photo.width=Math.round(k*w);canvas.height=photo.height=Math.round(k*h)
   photo.getContext('2d').drawImage(src,0,0,photo.width,photo.height)
   boxes=[];start=null;$('sampleEditor').hidden=false;paint();status.textContent='Обведи коробки или подтверди их отсутствие'
+  return true
  }
+ setupVideoSamples(capture)
  $('sampleCamera').onclick=()=>{
   if(!running||demo||video.readyState<2){status.textContent='Включи камеру или выбери фото';return}
   capture(video,video.videoWidth,video.videoHeight)

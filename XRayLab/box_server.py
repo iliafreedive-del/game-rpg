@@ -147,9 +147,9 @@ def open_session(path, device, extra):
         session.disable_fallback()
         try:
             inp = session.get_inputs()[0]
-            if inp.shape[1:] != [3, 640, 640] or inp.type != 'tensor(float)':
-                raise ValueError('Ожидается RGB float32 [1,3,640,640]')
-            session.run(None, {inp.name: np.zeros((1, 3, 640, 640), dtype=np.float32), **extra})
+            if inp.shape[1:] not in ([3, 320, 320], [3, 640, 640]) or inp.type != 'tensor(float)':
+                raise ValueError('Ожидается квадратный вход RGB float32, 320 или 640')
+            session.run(None, {inp.name: np.zeros((1, *inp.shape[1:]), dtype=np.float32), **extra})
         finally:
             trace = session.end_profiling()
         nodes = profile_nodes(json.loads(Path(trace).read_bytes()))
@@ -158,12 +158,12 @@ def open_session(path, device, extra):
     return session, nodes
 
 
-def preprocess(image):
+def preprocess(image, size=640):
     import numpy as np
-    scale = 640/max(image.size)
+    scale = size/max(image.size)
     w, h = [max(1, round(d*scale)) for d in image.size]
-    dx, dy = (640-w)//2, (640-h)//2
-    padded = Image.new('RGB', (640, 640), (114, 114, 114))
+    dx, dy = (size-w)//2, (size-h)//2
+    padded = Image.new('RGB', (size, size), (114, 114, 114))
     padded.paste(image.resize((w, h)), (dx, dy))
     tensor = np.asarray(padded, dtype=np.float32).transpose(2, 0, 1)[None]/255
     return tensor, w, h, dx, dy
@@ -180,18 +180,19 @@ class Detector:
             print(f'Автовыбор не удался: {exc}. Повтор на CPU.', flush=True)
             self.session, self.nodes = open_session(path, 'cpu', self.extra)
         self.key = self.session.get_inputs()[0].name
+        self.size = self.session.get_inputs()[0].shape[-1]
         if self.extra:
             self.index = 0
             return
         shape = self.session.get_outputs()[0].shape
-        if (self.session.get_inputs()[0].shape != [1, 3, 640, 640] or
-                len(shape) != 3 or shape[0] != 1 or shape[2] != 8400 or not 0 <= index < shape[1]-4):
-            raise ValueError('Нужен YOLO detect 640 с выходом [1,4+C,8400] и верным индексом класса')
+        if (self.session.get_inputs()[0].shape != [1, 3, self.size, self.size] or
+                len(shape) != 3 or shape[0] != 1 or shape[2] != 21*(self.size//32)**2 or not 0 <= index < shape[1]-4):
+            raise ValueError('Нужен YOLO detect 320/640 с выходом [1,4+C,2100/8400] и верным индексом класса')
         self.index = index
 
     def __call__(self, image, threshold):
         import numpy as np
-        tensor, w, h, dx, dy = preprocess(image)
+        tensor, w, h, dx, dy = preprocess(image, self.size)
         if self.extra:
             data = world_output(*self.session.run(['scores', 'boxes'], {self.key: tensor, **self.extra}))
         else:
@@ -217,6 +218,7 @@ class Detector:
 def evaluate(raw, models, threshold):
     if not .01 <= threshold <= 1:
         raise ValueError('Порог должен быть от 0,01 до 1')
+    levels = sorted({.05, .1, .2, .3, .4, .5, .6, .7, .8, .9, threshold})
     report = dict(frames=0, boxes=0, negatives=0, threshold=threshold, models={})
     for i, image, truth in read_zip(raw):
         report['frames'] += 1
@@ -225,9 +227,20 @@ def evaluate(raw, models, threshold):
         for name, predict in models.items():
             row = report['models'].setdefault(name, dict(tp=0, fp=0, fn=0, frames=[]))
             start = time.perf_counter()
-            pred = predict(image, threshold)
+            # NMS is score-ordered. A weaker proposal cannot suppress a stronger one.
+            all_pred = predict(image, levels[0])
             ms = round(1000*(time.perf_counter()-start), 1)
-            tp, fp, fn = score(pred, truth)
+            if 'sweep' not in row:
+                row['sweep'] = [dict(threshold=v, tp=0, fp=0, fn=0, negative_alerts=0) for v in levels]
+            for point in row['sweep']:
+                subset = [(s, b) for s, b in all_pred if s >= point['threshold']]
+                hits, extras, misses = score(subset, truth)
+                point['tp'] += hits
+                point['fp'] += extras
+                point['fn'] += misses
+                point['negative_alerts'] += int(not truth and bool(extras))
+                if point['threshold'] == threshold:
+                    pred, tp, fp, fn = subset, hits, extras, misses
             row['tp'] += tp
             row['fp'] += fp
             row['fn'] += fn

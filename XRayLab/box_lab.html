@@ -40,7 +40,7 @@ function add(p,tag,value){
 let url
 $('form').onsubmit=async e=>{
  e.preventDefault();out.replaceChildren();if(url)URL.revokeObjectURL(url)
- $('button').disabled=true;$('#state').textContent='Проверяю разметку и запускаю доступные модели…'
+ $('form button').disabled=true;$('#state').textContent='Проверяю разметку и запускаю доступные модели…'
  try{
   const file=$('#archive').files[0]
   if(file.size>64*1024**2)throw Error('Архив больше 64 МиБ')
@@ -55,6 +55,16 @@ $('form').onsubmit=async e=>{
    add(card,'h2',name)
    add(card,'b','Найдено верно '+m.tp+' · пропущено '+m.fn+' · ложных '+m.fp)
    add(card,'p','Точность '+percent(m.precision)+' · полнота '+percent(m.recall)+' · '+m.mean_ms+' мс/кадр')
+   const sweep=add(card,'details','')
+   add(sweep,'summary','Сравнить пороги уверенности')
+   add(sweep,'p','Фон — число кадров без коробок, где сработал детектор. Выбранный порог выделен. Изменения не применяются автоматически.')
+   const grid=add(sweep,'table',''),titles=add(grid,'tr','')
+   for(const h of ['Порог','Верно','Пропуски','Ложные','Фон'])add(titles,'th',h)
+   for(const v of m.sweep){
+    const tr=add(grid,'tr','')
+    if(v.threshold===r.threshold)tr.style.color='#77f3cb'
+    for(const n of [percent(v.threshold),v.tp,v.fn,v.fp,v.negative_alerts+' / '+r.negatives])add(tr,'td',n)
+   }
    const d=add(card,'details','');add(d,'summary','Результат по кадрам')
    add(d,'p','IoU показывает лучшее совпадение для каждой размеченной коробки. 100% — точное совпадение, прочерк — нет разметки коробок.')
    const t=add(d,'table',''),head=add(t,'tr','')
@@ -68,7 +78,7 @@ $('form').onsubmit=async e=>{
   url=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}))
   link.href=url;link.download='box-report.json'
  }catch(err){$('#state').textContent='Ошибка проверки · '+err.message}
- finally{$('button').disabled=false}
+ finally{$('form button').disabled=false}
 }
 const video=$('#source'),screenCanvas=$('#screen'),tools=$('#tools')
 let active=null,report=null,devices=[]
