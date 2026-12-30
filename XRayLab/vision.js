@@ -248,8 +248,9 @@ const sceneVision=(()=>{
   return [2,3,5,7].includes(a.k)||a.score>=(a.confirmed ? .54 : .68)
  }
  function surface(size){const c=document.createElement('canvas');c.width=c.height=size;return c}
+ let inputSurface
  async function infer(source,w,h){
-  const input=surface(640),c=input.getContext('2d'),scale=640/Math.max(w,h),sw=w*scale,sh=h*scale
+  const input=(inputSurface ||= surface(640)),c=input.getContext('2d',{willReadFrequently:true}),scale=640/Math.max(w,h),sw=w*scale,sh=h*scale
   const dx=(640-sw)/2,dy=(640-sh)/2
   c.fillStyle='#727272';c.fillRect(0,0,640,640);c.drawImage(source,dx,dy,sw,sh)
   const rgba=c.getImageData(0,0,640,640).data,n=640*640,t=new Float32Array(3*n)
@@ -356,9 +357,11 @@ const sceneVision=(()=>{
    if(!$('lineVisible').checked)return
    ctx.save();ctx.fillStyle='#ffcb56';ctx.fillRect(0,H*Number($('gateLine').value)/100,W,3);ctx.restore()
   }
-  if(layer&&!window.clipActive&&performance.now()-layer.started>400&&!failed)$('carsHUD').textContent='Обновляю кадр… Держи камеру неподвижно'
-  if(!window.clipActive&&!busy&&!failed&&performance.now()-last>=16&&video.readyState>=2&&video.currentTime!==lastFrame)run(performance.now())
-  if(!layer||failed||(!window.clipActive&&performance.now()-layer.started>400)){
+  const now=performance.now()
+  if(!window.clipActive&&!busy&&!failed&&now-last>=16&&video.readyState>=2&&video.currentTime!==lastFrame)run(now)
+  const stale=layer&&!window.clipActive&&expired(now,layer.started,stamp)
+  if(stale&&!failed&&$('carsHUD').textContent!=='Жду свежий кадр')$('carsHUD').textContent='Жду свежий кадр'
+  if(!layer||failed||stale){
    $('inference').style.color='#ffcb56'
    line();return
   }
@@ -407,7 +410,11 @@ const sceneVision=(()=>{
   }
   ctx.restore()
  }
- return {draw,reset,decode,run,motion,reliable,follow}
+ // Allow one detector interval after delivery, bounded even if inference stalls.
+ function expired(now,start,end){
+  return now-start>850 || now-end>Math.min(460,Math.max(120,(end-start)*1.3+45))
+ }
+ return {draw,reset,decode,run,motion,reliable,follow,expired}
 })()
 
 // The pinned Holistic 0.5.1675471629 bundle maps world_landmarks to "za".
@@ -829,7 +836,7 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.3.2':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.3.3':defaultTitle
  $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
 }

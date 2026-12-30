@@ -8,7 +8,7 @@ const src = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 function harness(opts={}) {
   let now=0, callbacks=[], downloads=[], streams=[], drawCalls=[], recorders=[], models=[], timers=new Map(), timerId=0;
   const cls=()=>({values:new Set(),toggle(k,v){if(v)this.values.add(k);else this.values.delete(k)},add(k){this.values.add(k)},remove(k){this.values.delete(k)}});
-  const mk=id=>({id,value:({size:'40',power:'85',follow:'manual'})[id]||'',checked:['mirror','trail'].includes(id),classList:cls(),textContent:'',disabled:false,hidden:false,style:{}});
+  const mk=id=>({id,value:({size:'40',power:'85',follow:'manual'})[id]||'',checked:['trail'].includes(id),classList:cls(),textContent:'',disabled:false,hidden:false,style:{}});
   const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],mk(m[1])]));
   function trackStream(){const track={stopped:false,stop(){this.stopped=true}};const s={track,getTracks:()=>[track]};streams.push(s);return s}
   const ctx=new Proxy({createLinearGradient:()=>({addColorStop(){}})}, {get(target,key){if(!(key in target))target[key]=(...args)=>{drawCalls.push([key,...args])};return target[key]},set(target,key,value){target[key]=value;return true}});
@@ -41,7 +41,7 @@ test('demo starts, renders one face and two hands, stops without camera',async()
 test('four effect modes draw nonempty output',async()=>{const h=harness();await h.elements.demo.onclick();for(const [i,m] of ['window','full','track','off'].entries()){h.elements.modes.onclick({target:{dataset:{mode:m}}});const before=h.drawCalls.length;await h.frame(600+i*600);assert.ok(h.drawCalls.length>before,m);assert.equal(h.evalIn('mode'),m)}});
 test('windows are limited to three and reset',()=>{const h=harness();for(let i=0;i<5;i++)h.elements.add.onclick();assert.equal(h.evalIn('windows.length'),3);h.elements.reset.onclick();assert.equal(h.evalIn('windows.length'),1);assert.equal(h.elements.follow.value,'manual')});
 test('touch dragging moves window and disables follow',async()=>{const h=harness();await h.elements.demo.onclick();await h.frame();h.elements.follow.value='face';h.elements.canvas.onpointerdown({clientX:480,clientY:258,pointerId:1});h.elements.canvas.onpointermove({clientX:600,clientY:340});h.elements.canvas.onpointerup();assert.ok(h.evalIn('windows[0].x')>.6);assert.equal(h.elements.follow.value,'manual')});
-test('automatic follow and mirror update coordinates',async()=>{const h=harness();await h.elements.demo.onclick();h.elements.follow.value='hand';await h.frame(600);assert.notEqual(h.evalIn('windows[0].x'),.5);assert.equal(h.evalIn('xy({x:.25,y:.5}).x'),720);h.elements.mirror.checked=false;assert.equal(h.evalIn('xy({x:.25,y:.5}).x'),240)});
+test('automatic follow and mirror update coordinates',async()=>{const h=harness();await h.elements.demo.onclick();h.elements.follow.value='hand';await h.frame(600);assert.notEqual(h.evalIn('windows[0].x'),.5);h.elements.mirror.checked=true;assert.equal(h.evalIn('xy({x:.25,y:.5}).x'),720);h.elements.mirror.checked=false;assert.equal(h.evalIn('xy({x:.25,y:.5}).x'),240)});
 test('PNG screenshot creates a download',async()=>{const h=harness();await h.elements.demo.onclick();h.elements.shot.onclick();assert.match(h.downloads[0],/\.png$/)});
 test('recording exports and releases canvas capture stream',async()=>{const h=harness();await h.elements.demo.onclick();h.elements.record.onclick();assert.equal(h.recorders[0].state,'recording');h.elements.record.onclick();assert.match(h.downloads[0],/\.webm$/);assert.equal(h.streams[0].track.stopped,true)});
 test('camera permission denial shows error and resets UI',async()=>{const h=harness({denied:true});await h.elements.start.onclick();assert.match(h.elements.status.textContent,/не предоставлен/i);assert.equal(h.elements.state.textContent,'Ожидание');assert.equal(h.elements.start.disabled,false)});
@@ -417,4 +417,19 @@ test('video samples skip small changes and accept distinct scenes',()=>{
  assert.equal(different(p,null),true)
  assert.equal(different(p,new Uint8Array([5,6,9,255])),false)
  assert.equal(different(p,new Uint8Array([80,30,18,255])),true)
+})
+test('300 ms inference covers next detection but expires on stall',()=>{
+ const {expired}=visionHarness().evalIn('sceneVision')
+ assert.equal(expired(645,0,300),false)
+ assert.equal(expired(800,0,300),true)
+ assert.equal(expired(900,0,760),true)
+ assert.equal(expired(180,0,35),true)
+})
+test('unmirrored preview expands and returns without restarting camera',()=>{
+ const h=harness()
+ assert.equal(h.elements.mirror.checked,false)
+ h.elements.wide.onclick()
+ assert.equal(h.elements.exitWide.hidden,false)
+ h.elements.exitWide.onclick()
+ assert.equal(h.elements.exitWide.hidden,true)
 })

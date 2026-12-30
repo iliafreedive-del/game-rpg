@@ -61,3 +61,23 @@ class DatasetTests(unittest.TestCase):
             x,w,h,dx,dy = preprocess(Image.new('RGB',(90,120)),size)
             self.assertEqual(x.shape,(1,3,size,size))
             self.assertEqual((w,h,dx,dy),(size*3//4,size,size//8,0))
+
+class ExtraTests(unittest.TestCase):
+    def test_external_leaks(self):
+        from train_detector import verify_extra
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            prepare(root, [archive(['red','black'])], archive(['white','orange']))
+            verify_extra(root, archive(['blue','green']))
+            for color in ('red', 'white'):
+                with self.assertRaisesRegex(ValueError, 'Повтор'):
+                    verify_extra(root, archive([color]))
+
+    def test_both_checks_required(self):
+        from train_detector import combined_status
+        def result(tp, fp):
+            return dict(models=dict(base=dict(tp=0,fp=0,fn=1),
+                                    candidate=dict(tp=tp,fp=fp,fn=1-tp)))
+        self.assertEqual(combined_status([result(1,0),result(0,0)]),'no_gain')
+        self.assertEqual(combined_status([result(1,0),result(1,1)]),'rejected')
+        self.assertEqual(combined_status([result(1,0),result(1,0)]),'manual_review')

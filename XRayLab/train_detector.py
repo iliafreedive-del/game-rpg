@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from PIL import Image
 from box_server import Detector, evaluate, read_zip
 from train_boxes import review_status
 
@@ -104,10 +105,36 @@ def fit(weights, data, root, epochs, device, export_size):
                                       simplify=False, opset=17, device='cpu'))
 
 
+def combined_status(reports):
+    outcomes = [review_status(report['models']) for report in reports]
+    if 'rejected' in outcomes:
+        return 'rejected'
+    return 'manual_review' if all(v == 'manual_review' for v in outcomes) else 'no_gain'
+
+
+def verify_extra(root, raw):
+    def fingerprint(image):
+        return hashlib.sha256(image.convert('RGB').tobytes()).digest()
+    seen = set()
+    for path in (root/'images').glob('*/*.png'):
+        with Image.open(path) as image:
+            seen.add(fingerprint(image))
+    count = 0
+    for _, im, labels in read_zip(raw):
+        key = fingerprint(im)
+        if key in seen:
+            raise ValueError('Повтор снимка в дополнительной проверке')
+        seen.add(key)
+        count += len(labels)
+    if not count:
+        raise ValueError('Нет размеченных объектов в дополнительной проверке')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--train', nargs='+', type=Path, required=True)
     parser.add_argument('--check', type=Path, required=True)
+    parser.add_argument('--extra-check', type=Path)
     parser.add_argument('--weights', type=Path, required=True)
     parser.add_argument('--base', type=Path, required=True)
     parser.add_argument('--index', type=int, default=1)
@@ -124,12 +151,19 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         data, counts = prepare(root, [p.read_bytes() for p in args.train], check)
+        extra = args.extra_check.read_bytes() if args.extra_check else None
+        if extra is not None:
+            verify_extra(root, extra)
         counts['augmented'] = augment(root, args.augment)
         print(counts, flush=True)
         path = fit(args.weights, data, root, args.epochs, args.device, args.export_size)
         models = {'base':base, 'candidate':Detector(path, 0, 'cpu')}
         report = evaluate(check, models, .5)
-        status = review_status(report['models'])
+        checks = [report]
+        if extra is not None:
+            report['extra'] = evaluate(extra, models, .5)
+            checks.append(report['extra'])
+        status = combined_status(checks)
         report.update(status=status, split=counts, epochs=args.epochs, export_size=args.export_size, class_index=0)
         args.out.mkdir(parents=True, exist_ok=False)
         (args.out/'report.json').write_text(json.dumps(report,indent=2), encoding='utf8')
