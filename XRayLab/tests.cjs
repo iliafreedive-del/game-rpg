@@ -358,7 +358,7 @@ test('person requires confirmation and confidence',()=>{
  const {reliable}=visionHarness().evalIn('sceneVision')
  assert.equal(reliable({k:0,hits:1,score:.98}),false)
  assert.equal(reliable({k:0,hits:5,score:.73}),false)
- assert.equal(reliable({k:0,hits:3,score:.91}),true)
+ assert.equal(reliable({k:0,hits:3,strong:3,score:.91}),true)
 })
 test('mask follows translation and rejects a removed object',()=>{
  const {motion}=visionHarness().evalIn('sceneVision')
@@ -369,10 +369,28 @@ test('mask follows translation and rejects a removed object',()=>{
  assert.ok(Math.abs(d.x-4)<=1&&Math.abs(d.y+2)<=1)
  assert.ok(motion(p,q.fill(0),a).error>26)
 })
-test('shelf candidates require closed edges',()=>{
- const {cartons}=visionHarness().evalIn('sceneVision')
- const p=new Uint8Array(16384)
- for(let i=30;i<50;i++)p.fill(160,i*128+36,i*128+60)
- assert.ok(cartons(p).some(a=>Math.abs(a.x-36)<=2&&Math.abs(a.b-50)<=2))
- assert.equal(cartons(p.fill(0)).length,0)
+test('weak jacket matches do not count as three strong person frames',()=>{
+ const h=visionHarness()
+ assert.equal(h.evalIn(`(()=>{
+  const a=new Float32Array(116*8400)
+  a[0]=a[8400]=180;a[16800]=a[25200]=90
+  return [.48,.52,.89,.91,.92,.79,.51].map(v=>{
+    a[33600]=v
+    return +sceneVision.decode(a)[0].confirmed
+  }).join('')
+ })()`),'0000110')
+})
+test('follow dampens jitter, suppresses persistent mismatches and rejects cuts',()=>{
+ const {follow}=visionHarness().evalIn('sceneVision')
+ const a={}
+ follow(a,{x:0,y:0,error:0});follow(a,{x:1,y:0,error:2})
+ assert.ok(a.mx>0&&a.mx<1/128)
+ follow(a,{x:0,y:0,error:25});assert.ok(!a.gone)
+ follow(a,{x:0,y:0,error:25});assert.ok(a.gone)
+ const b={}
+ follow(b,{x:0,y:0,error:60});assert.ok(b.gone)
+})
+test('rectangles alone cannot emit package labels',()=>{
+ const src=fs.readFileSync(path.join(__dirname,'vision.js'),'utf8')
+ assert.doesNotMatch(src,/cartons\(|Коробка\?/)
 })

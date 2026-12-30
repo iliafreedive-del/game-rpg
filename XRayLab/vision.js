@@ -158,16 +158,19 @@ const sceneVision=(()=>{
   const area=Math.max(0,Math.min(a.r,b.r)-Math.max(a.x,b.x))*Math.max(0,Math.min(a.b,b.b)-Math.max(a.y,b.y))
   return area/((a.r-a.x)*(a.b-a.y)+(b.r-b.x)*(b.b-b.y)-area)
  }
+ let grayContext
  function gray(source){
-  const c=surface(128),g=c.getContext('2d')
+  const g=grayContext ||=surface(128).getContext('2d',{willReadFrequently:true})
   g.drawImage(source,0,0,128,128)
   const p=g.getImageData(0,0,128,128).data
-  return Uint8Array.from({length:16384},(_,i)=>(p[i*4]+2*p[i*4+1]+p[i*4+2])/4)
+  const out=new Uint8Array(16384)
+  for(let i=0;i<16384;i++)out[i]=(p[i*4]+2*p[i*4+1]+p[i*4+2])>>2
+  return out
  }
  // Match small patches against the original detection, never accumulate drift.
  function motion(ref,current,a){
   const l=Math.max(1,a.x),t=Math.max(1,a.y),r=Math.min(127,a.r),b=Math.min(127,a.b)
-  const sx=Math.max(1,Math.min(2,Math.floor((r-l)/14))),sy=Math.max(1,Math.min(2,Math.floor((b-t)/14)))
+  const sx=Math.max(1,Math.floor((r-l)/22)),sy=Math.max(1,Math.floor((b-t)/22))
   let best={x:0,y:0,error:Infinity}
   function check(x,y){
    let n=0,sum=0,total=0
@@ -187,43 +190,14 @@ const sceneVision=(()=>{
   }
   return best
  }
- // Near-frontal rectangular faces. Require four supported edges and contrast.
- function cartons(p){
-  const candidates=[]
-  const edge=(i,s)=>Math.abs(p[i+s]-p[i-s])>19
-  function support(i,n,step,s){
-   let hits=0
-   for(let j=0;j<n;j++,i+=step)if(edge(i,s)||edge(i-s,s)||edge(i+s,s))hits++
-   return hits/n
-  }
-  for(let y=2;y<118;y++)for(let x=2;x<116;x++){
-   const i=y*128+x
-   if(!edge(i,128)||!edge(i,1))continue
-   for(let w=9;w<=46&&x+w<126;w++){
-    if(!edge(i+w,1)||support(i,w,1,128)<.8)continue
-    for(let h=Math.max(7,Math.round(w*.46));h<=w*1.52&&y+h<126;h++){
-     const j=i+h*128
-     if(!edge(j,128))continue
-     const sides=[support(i,h,128,1),support(i+w,h,128,1),support(j,w,1,128)]
-     if(Math.min(...sides)<.72)continue
-     let noise=0,light=0
-     for(let v=2;v<h-1;v++)for(let u=2;u<w-1;u++){
-      const k=i+128*v+u
-      light+=p[k]
-      if(edge(k,1)||edge(k,128))noise++
-     }
-     if(light/(w-3)/(h-3)<65||noise/(w-3)/(h-3)>.32)continue
-     candidates.push({x,y,r:x+w,b:y+h,q:sides.reduce((a,b)=>a+b)+support(i,w,1,128)+w*.004})
-     if(candidates.length>=500)return []
-    }
-   }
-  }
-  const out=[]
-  for(const a of candidates.sort((a,b)=>b.q-a.q)){
-   if(!out.some(b=>iou(a,b)>.25))out.push(a)
-   if(out.length===8)break
-  }
-  return out
+ function follow(a,d){
+  if(d.error>32){a.gone=true;return}
+  a.weak=d.error>23?(a.weak||0)+1:0
+  if(a.weak>=2){a.gone=true;return}
+  const x=d.x/128,y=d.y/128
+  const alpha=a.mx==null||Math.hypot(x-a.mx,y-a.my)>.025?1:.55
+  a.mx=(a.mx||0)*(1-alpha)+x*alpha
+  a.my=(a.my||0)*(1-alpha)+y*alpha
  }
  function decode(data){
   const candidates=[],found=[]
@@ -246,15 +220,18 @@ const sceneVision=(()=>{
    let best=.23,index=-1
    pool.forEach((b,j)=>{if(a.k===b.k&&iou(a,b)>best){best=iou(a,b);index=j}})
    const old=index<0?null:pool.splice(index,1)[0]
+   a.confirmed=!!old?.confirmed&&!old.misses
+   a.strong=a.score>=.84?(old&&!old.misses?old.strong||0:0)+1:0
    a.id=old?old.id:++serial
    a.hits=old&&!old.misses?(old.hits||1)+1:1
   }
+  for(const a of found)a.confirmed=reliable(a)
   tracks=found.concat(pool.filter(a=>(a.misses||0)<2).map(a=>({...a,misses:(a.misses||0)+1})))
   return found
  }
  function reliable(a){
-  if(a.k===0)return a.hits>=3&&a.score>=.84
-  return [2,3,5,7].includes(a.k)||a.score>=.63
+  if(a.k===0)return a.confirmed?a.score>=.76:a.strong>=3
+  return [2,3,5,7].includes(a.k)||a.score>=(a.confirmed ? .54 : .68)
  }
  function surface(size){const c=document.createElement('canvas');c.width=c.height=size;return c}
  async function infer(source,w,h){
@@ -267,7 +244,6 @@ const sceneVision=(()=>{
   const data=out.output0.data,proto=out.output1.data
   return ()=> {
    const items=decode(data).filter(reliable),mask=surface(160),g=mask.getContext('2d')
-   const vehicle=new Uint8Array(160*160)
    for(const a of items){
     const color=[0,2,4].map(p=>Math.round(140+110*Math.cos(a.id*2.4+p)))
     const single=g.createImageData(160,160)
@@ -276,19 +252,14 @@ const sceneVision=(()=>{
      for(let x=Math.max(0,Math.floor(a.x/4));x<Math.min(160,a.r/4);x++){
       const i=y*160+x;let logit=0
       for(let j=0;j<32;j++)logit+=coeff[j]*proto[j*25600+i]
-      if(logit>0){single.data.set(color,4*i);single.data[4*i+3]=142;if([2,3,5,7].includes(a.k))vehicle[i]=1}
+      if(logit>0){single.data.set(color,4*i);single.data[4*i+3]=255}
      }
-    if([2,3,5,7].includes(a.k))for(let i=0;i<25600;i++){const p=4*i+3,d=single.data;if(d[p]===142&&(!d[p-4]||!d[p+4]||!d[p-640]||!d[p+640]))d.fill(255,p-3,p+1)}
+    if([2,3,5,7].includes(a.k))for(let i=0;i<25600;i++){const p=4*i+3,d=single.data;if(d[p]===255&&(!d[p-4]||!d[p+4]||!d[p-640]||!d[p+640]))d.fill(255,p-3,p+1)}
     a.patch=surface(160)
     a.patch.getContext('2d').putImageData(single,0,0)
     a.color='rgb('+color.join(',')+')'
    }
-   const binary=surface(160),white=g.createImageData(160,160)
-   for(let i=0;i<vehicle.length;i++)if(vehicle[i]){
-    white.data.fill(255,i*4,i*4+4)
-   }
-   binary.getContext('2d').putImageData(white,0,0)
-   return {items,mask,binary,source,dx,dy,sw,sh}
+   return {items,mask,source,dx,dy,sw,sh}
   }
  }
  async function backup(){
@@ -348,7 +319,6 @@ const sceneVision=(()=>{
    if(id!==epoch)return
    layer=result();stamp=performance.now()
    layer.ref=ref;layer.started=began
-   layer.boxes=$('shelves').checked?cartons(ref):[]
    for(const a of layer.items){
     a.region={x:Math.round((a.x-layer.dx)*128/layer.sw),r:Math.round((a.r-layer.dx)*128/layer.sw),y:Math.round((a.y-layer.dy)*128/layer.sh),b:Math.round((a.b-layer.dy)*128/layer.sh)}
    }
@@ -372,52 +342,42 @@ const sceneVision=(()=>{
    if(!$('lineVisible').checked)return
    ctx.save();ctx.fillStyle='#ffcb56';ctx.fillRect(0,H*Number($('gateLine').value)/100,W,3);ctx.restore()
   }
-  if(layer&&!window.clipActive&&performance.now()-layer.started>650&&!failed)$('carsHUD').textContent='Обновляю кадр… Держи камеру неподвижно'
+  if(layer&&!window.clipActive&&performance.now()-layer.started>400&&!failed)$('carsHUD').textContent='Обновляю кадр… Держи камеру неподвижно'
   if(!window.clipActive&&!busy&&!failed&&performance.now()-last>=16&&video.readyState>=2&&video.currentTime!==lastFrame)run(performance.now())
-  if(!layer||failed||(!window.clipActive&&performance.now()-layer.started>650)){
+  if(!layer||failed||(!window.clipActive&&performance.now()-layer.started>400)){
    $('inference').style.color='#ffcb56'
    line();return
   }
   const {items,mask,dx,dy,sw,sh}=layer,m=$('mirror').checked
   ctx.save();if(m){ctx.translate(W,0);ctx.scale(-1,1)}
   const view=mask?$('carView').value:'boxes'
-  if(!window.clipActive&&video.readyState>=2&&layer.checkedTime!==video.currentTime){
+  if(items.length&&!window.clipActive&&video.readyState>=2&&layer.checkedTime!==video.currentTime){
    layer.checkedTime=video.currentTime
    const current=gray(video)
-   for(const a of [...items,...layer.boxes]){
+   for(const a of items){
     if(a.gone)continue
-    const d=motion(layer.ref,current,a.region||a)
-    a.gone=d.error>26
-    a.mx=d.x/128;a.my=d.y/128
+    follow(a,motion(layer.ref,current,a.region))
    }
   }
   if(view==='binary'||view==='isolate'){
-   if(items.some(a=>[2,3,5,7].includes(a.k)&&a.gone)){ctx.restore();return}
-   ctx.drawImage(layer.binary,dx/4,dy/4,sw/4,sh/4,0,0,W,H)
-   if(view==='isolate'){
-    ctx.globalCompositeOperation='source-in'
-    ctx.drawImage(layer.source,0,0,W,H)
+   for(const a of items)if(!a.gone&&[2,3,5,7].includes(a.k)){
+    ctx.drawImage(a.patch,dx/4,dy/4,sw/4,sh/4,(a.mx||0)*W,(a.my||0)*H,W,H)
    }
+   ctx.globalCompositeOperation='source-in'
+   if(view==='isolate')ctx.drawImage(window.clipActive?layer.source:video,0,0,W,H)
+   else {ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H)}
    ctx.globalCompositeOperation='destination-over'
    ctx.fillStyle='#000';ctx.fillRect(0,0,W,H)
    ctx.restore();return
   }
+  ctx.globalAlpha=.56
   if(mask&&view!=='boxes')for(const a of items){
    if(!a.gone)ctx.drawImage(a.patch,dx/4,dy/4,sw/4,sh/4,(a.mx||0)*W,(a.my||0)*H,W,H)
-  }
-  if($('shelves').checked){
-   ctx.strokeStyle='#ffce62';ctx.lineWidth=2;ctx.setLineDash([6,3])
-   for(const a of layer.boxes)if(!a.gone)ctx.strokeRect((a.x/128+(a.mx||0))*W,(a.y/128+(a.my||0))*H,(a.r-a.x)*W/128,(a.b-a.y)*H/128)
   }
   ctx.restore();line()
   ctx.save();ctx.font='bold '+Math.max(15,Math.round(W/32))+'px sans-serif';ctx.lineWidth=2
   const tag=Math.max(21,Math.round(W/24))
   const placed=[]
-  if($('shelves').checked)for(const a of layer.boxes)if(!a.gone){
-   const x=(m?1-a.r/128-(a.mx||0):a.x/128+(a.mx||0))*W,y=(a.y/128+(a.my||0))*H
-   ctx.fillStyle='#ffce62';ctx.fillRect(x,y-tag,ctx.measureText('Коробка?').width+6,tag)
-   ctx.fillStyle='#101820';ctx.fillText('Коробка?',x+3,y-4)
-  }
   for(const a of items){
    if(a.gone)continue
    const x=(m?1-(a.r-dx)/sw:(a.x-dx)/sw)*W+(m?-1:1)*(a.mx||0)*W,y=(a.y-dy)*H/sh+(a.my||0)*H
@@ -433,7 +393,7 @@ const sceneVision=(()=>{
   }
   ctx.restore()
  }
- return {draw,reset,decode,run,cartons,motion,reliable}
+ return {draw,reset,decode,run,motion,reliable,follow}
 })()
 
 // The pinned Holistic 0.5.1675471629 bundle maps world_landmarks to "za".
@@ -855,7 +815,7 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.2.9':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.3.0':defaultTitle
  $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
 }
