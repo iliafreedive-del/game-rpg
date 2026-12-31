@@ -173,10 +173,16 @@ const sceneVision=(()=>{
  function resolution(file){
   if(factoryMode)return 640
   const choice=$('detectSize').value
-  return choice==='640'||(choice!=='320'&&file)?640:320
+  return choice==='320'?320:choice==='640'||file?640:512
  }
  function shape(size,w,h,balanced=false){
-  if(size!==320||!w||!h)return [size,size]
+  if(!w||!h)return [size,size]
+  if(size===512||size===640&&balanced){
+   const ratio=Math.min(w,h)/Math.max(w,h)
+   const pad=ratio<=.6?(size===512?320:384):ratio<=.75?size*.75:size
+   return w<h?[pad,size]:[size,pad]
+  }
+  if(size!==320)return [size,size]
   const short=size*Math.min(w,h)/Math.max(w,h)
   const pad=!balanced&&short<=192?192:short<=256?256:size
   return w<h?[pad,size]:[size,pad]
@@ -200,13 +206,13 @@ const sceneVision=(()=>{
     weights=new Uint8Array(bytes);cache.set(source,weights)
   }
   async function create(n){
-   const data=()=>n===640?weights.slice():resizeYolo(weights,width,height)
+   const data=()=>width===640&&height===640?weights.slice():resizeYolo(weights,width,height)
    const start=()=>ort.InferenceSession.create(data(),{executionProviders:['wasm']})
    try{return await start()}catch(e){if(!ort.env.wasm.proxy)throw e;ort.env.wasm.proxy=false;return start()}
   }
   let session
   try{session=await create(size)}catch(e){
-   if(size===640)throw e
+   if(width===640&&height===640)throw e
    size=width=height=640;session=await create(size)
   }
   return {session,size,width,height}
@@ -295,9 +301,9 @@ const sceneVision=(()=>{
  function decode(data,count=8400,depot=false){
   const candidates=[],found=[]
   for(let i=0;i<count;i++){
-   let score=.36,k=-1
+   let score=.17,k=-1
    for(let j=0;j<(depot?20:80);j++){const v=data[(4+j)*count+i];if(v>score){score=v;k=j}}
-   if(k<0)continue
+   if(k<0||score<=.36&&(depot||![2,3,5,7].includes(k)))continue
    if(depot)k+=80
    const x=data[i],y=data[i+count],w=data[i+2*count]/2,h=data[i+3*count]/2
    if(w>0&&h>0)candidates.push({i,k,score,x:x-w,y:y-h,r:x+w,b:y+h})
@@ -329,6 +335,11 @@ const sceneVision=(()=>{
    a.vx=old?.vx!=null ? .25*old.vx+.75*(a.x+a.r-old.x-old.r)/dt:0
    a.vy=old?.vy!=null ? .25*old.vy+.75*(a.y+a.b-old.y-old.b)/dt:0
    a.confirmed=!!old?.confirmed&&!old.misses
+   // Require consecutive overlapping observations before accepting lower scores.
+   a.support=a.score>=.38?(old&&!old.misses?(old.support||0)+1:1):0
+   a.stable=!!old?.confirmed&&!old.misses&&old.hits>=3&&iou(a,old)>.32
+   a.soft=a.score<.38?(old?.soft||0)+1:0
+   a.tentative=[2,3,5,7].includes(a.k)&&a.score<.38
    a.strong=a.score>=.84?(old&&!old.misses?old.strong||0:0)+1:0
    a.id=old?old.id:++serial
    a.hits=old&&!old.misses?(old.hits||1)+1:1
@@ -344,7 +355,11 @@ const sceneVision=(()=>{
   }
   if(a.k===0||a.k===4)return a.confirmed?a.score>=.76:a.strong>=3
   // Avoid one-frame guesses on clutter, especially cupboards mistaken for fridges.
-  if([2,3,5,7].includes(a.k))return a.score>=(a.confirmed||a.hits>=2 ? .45 : .52)
+  if([2,3,5,7].includes(a.k)){
+   if(a.stable&&a.soft<=2&&a.score>=.18)return true
+   if(a.support>=3&&a.score>=.38)return true
+   return a.score>=(a.confirmed||a.hits>=2 ? .45 : .52)
+  }
   if(a.k===72)return a.score>=(a.confirmed ? .73:.84)&&a.hits>=2
   return a.score>=(a.confirmed ? .54:a.hits>=2 ? .68:.82)
  }
@@ -433,7 +448,7 @@ const sceneVision=(()=>{
   pending=new Promise(resolve=>{finish=resolve})
   try{
    const depot=factoryMode,requested=resolution(file)
-   const dims=shape(requested,video.videoWidth,video.videoHeight,!file&&$('detectSize').value==='auto')
+   const dims=shape(requested,video.videoWidth,video.videoHeight,!depot&&requested===640||!file&&$('detectSize').value==='auto')
    const key=(depot?'warehouse':'road')+dims.join('x')
    if(model&&requestedShape!==key){
     layer=null;tracks=[];traffic.detach()
@@ -484,7 +499,7 @@ const sceneVision=(()=>{
    $('inference').textContent='Обработано '+samples+' · '+rate+Math.round(stamp-began)+' мс'
    $('inference').style.color='#64efbf'
    $('carView').disabled=!layer.mask
-   const task=!depot&&traffic.update(layer,frame,file?video.currentTime:now/1000,file)
+   const task=!depot&&traffic.update({...layer,items:layer.items.filter(a=>!a.tentative)},frame,file?video.currentTime:now/1000,file)
    if(file)await task
    if(id!==epoch)return
    $('carsHUD').textContent=$('status').textContent=depot?'Склад · в кадре '+layer.items.length+' · '+[...new Set(layer.items.map(a=>factoryNames[a.k-80]))].join(', '):(model.detect?'Резерв · только рамки · ':'YOLO '+modelWidth+'×'+modelHeight+' · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
@@ -548,8 +563,8 @@ const sceneVision=(()=>{
   for(const a of items){
    if(a.gone)continue
    const x=(m?1-(a.r-dx)/sw:(a.x-dx)/sw)*W+(m?-1:1)*(a.mx||0)*W,y=(a.y-dy)*H/sh+(a.my||0)*H
-   ctx.strokeStyle=a.color;ctx.strokeRect(x,y,(a.r-a.x)*W/sw,(a.b-a.y)*H/sh)
-   const title=(a.k>=80?factoryNames[a.k-80]:traffic.plate(a.id)||labels[a.k])+' #'+a.id+' '+Math.round(a.score*100)+'%',width=ctx.measureText(title).width+10
+   ctx.strokeStyle=a.tentative?"#ffd05a":a.color;ctx.strokeRect(x,y,(a.r-a.x)*W/sw,(a.b-a.y)*H/sh)
+   const title=(a.tentative?"≈ ":"")+(a.k>=80?factoryNames[a.k-80]:traffic.plate(a.id)||labels[a.k])+' #'+a.id+' '+Math.round(a.score*100)+'%',width=ctx.measureText(title).width+10
    const tx=Math.max(0,Math.min(W-width,x));let ty=Math.max(tag,y)
    const overlaps=()=>placed.some(([l,r,b])=>tx<r&&tx+width>l&&Math.abs(ty-b)<tag+1)
    while(ty>=2*tag+1&&overlaps())ty-=tag+2
@@ -990,11 +1005,11 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.4.2':defaultTitle
- $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
+ $('introTitle').textContent=active?'Транспорт · 0.4.3':defaultTitle
+ $('introText').textContent=active?'Для парковки и дальних машин выбери «Дальний план». Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
  if(active&&factoryMode){
-  $('introTitle').textContent='Склад · 0.4.2'
+  $('introTitle').textContent='Склад · 0.4.3'
   $('introText').textContent='Наведи камеру на коробки или технику. Первая загрузка модели около 12 МБ.'
   $('start').textContent='Включить камеру склада'
   $('carsHUD').textContent='Склад · камера или видеофайл'
@@ -1016,7 +1031,8 @@ $('cars').onclick=()=>selectCars(false)
 $('warehouse').onclick=()=>selectCars(true)
 if(window.location?.hash==='#warehouse')selectCars(true)
 if(window.location?.hash==='#cars')selectCars()
-window.addEventListener('hashchange',()=>{if(['#cars','#warehouse'].includes(window.location?.hash))selectCars(window.location.hash==='#warehouse')})
+if(window.location?.hash==='#parking'){$('detectSize').value='640';selectCars()}
+window.addEventListener('hashchange',()=>{if(window.location?.hash==='#parking'&&!window.clipActive){$('detectSize').value='640';selectCars();return}if(['#cars','#warehouse'].includes(window.location?.hash))selectCars(window.location.hash==='#warehouse')})
 
 $('carView').onchange=$('lineVisible').onchange=()=>{
  if(mode==='objects'&&window.clipActive&&running)draw({})

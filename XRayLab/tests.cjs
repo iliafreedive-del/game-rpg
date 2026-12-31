@@ -453,7 +453,7 @@ test('mask pans past original search radius, reverses and clears on cut',()=>{
 })
 test('live and files select different automatic network sizes with manual overrides',()=>{
  const h=visionHarness(),v=h.evalIn('sceneVision')
- for(const [choice,live,file] of [['auto',320,640],['320',320,320],['640',640,640]]){
+ for(const [choice,live,file] of [['auto',512,640],['320',320,320],['640',640,640]]){
   h.elements.detectSize.value=choice
   assert.equal(v.resolution(false),live)
   assert.equal(v.resolution(true),file)
@@ -551,7 +551,7 @@ test('balanced input adds context without stretching the image',()=>{
  assert.deepEqual([...shape(320,720,1280,true)],[256,320])
  assert.deepEqual([...shape(320,1280,720,true)],[320,256])
  assert.deepEqual([...shape(320,720,1280,false)],[192,320])
- assert.deepEqual([...shape(640,720,1280,true)],[640,640])
+ assert.deepEqual([...shape(640,720,1280,true)],[384,640])
 })
 test('rate uses completed results and never joins two sessions',()=>{
  const v=visionHarness().evalIn('sceneVision')
@@ -612,4 +612,26 @@ test('extracts portrait preview with side bars, keeps ordinary photos',()=>{
   data.fill(0,y*400+360,y*400+400)
  }
  assert.deepEqual({...ctx.cameraArea(g,100,200)},{x:10,y:10,width:80,height:140})
+})
+test('parking preserves aspect and leaves the warehouse input untouched',()=>{
+ const h=visionHarness(),v=h.evalIn('sceneVision')
+ assert.deepEqual([...v.shape(512,720,1280)],[320,512])
+ assert.deepEqual([...v.shape(640,1920,1080,true)],[640,384])
+ assert.deepEqual([...v.shape(640,720,1280,false)],[640,640])
+ assert.deepEqual([...v.shape(512,800,600)],[512,384])
+})
+test('weak vehicle evidence only extends a stable track twice and never invents a box',()=>{
+ const {decode}=visionHarness().evalIn('sceneVision')
+ function tick(score,x=80){
+  const a=new Float32Array(116)
+  a.set([x,60,44,32,0,0,score])
+  return decode(a,1)[0]
+ }
+ assert.equal(tick(.19).confirmed,false)
+ for(let i=0;i<4;i++)tick(.8)
+ assert.equal(tick(.31).confirmed,true)
+ assert.equal(tick(.19).confirmed,true)
+ assert.equal(tick(.19).confirmed,false)
+ assert.equal(tick(.29,160).confirmed,false)
+ assert.equal(tick(0),undefined)
 })

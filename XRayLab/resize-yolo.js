@@ -1,7 +1,8 @@
 // Specialize the verified YOLO11n-seg export. No trained weights are changed.
 // Input shape, attention reshapes, DFL and anchor grids must change together.
 function resizeYolo(bytes,width,height=width){
- if(Math.max(width,height)!==320||![192,256,320].includes(Math.min(width,height)))throw Error('Unsupported input size')
+ const long=Math.max(width,height),short=Math.min(width,height)
+ if(!({320:[192,256,320],512:[320,384,512],640:[384,480]})[long]?.includes(short))throw Error('Unsupported input size')
  const join=chunks=>{
   const out=new Uint8Array(chunks.reduce((n,a)=>n+a.length,0))
   let p=0
