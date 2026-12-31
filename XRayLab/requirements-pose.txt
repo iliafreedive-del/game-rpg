@@ -1,0 +1,4 @@
+-r requirements-factory.txt
+opencv-contrib-python==4.11.0.86
+rtmlib==0.0.16
+onnxruntime==1.32.0

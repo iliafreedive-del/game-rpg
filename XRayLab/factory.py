@@ -121,6 +121,8 @@ def main():
     p.add_argument('--weights',type=Path)
     p.add_argument('--headless',action='store_true')
     p.add_argument('--pose',action='store_true')
+    p.add_argument('--pose-only',action='store_true')
+    p.add_argument('--threads',type=int,default=2)
     p.add_argument('--plates',action='store_true')
     p.add_argument('--sample-every',type=int,default=0)
     p.add_argument('--threshold',type=float,default=.58)
@@ -129,10 +131,19 @@ def main():
     if not 0<args.threshold<1 or args.sample_every<0:
         p.error('Проверьте порог и интервал')
     labels = LABELS[args.profile]
-    net = cv2.dnn.readNetFromONNX(weights(args.weights,args.profile))
+    if args.threads<1:
+        p.error('--threads >= 1')
+    cv2.setNumThreads(args.threads)
+    if args.pose_only:
+        if args.plates or args.sample_every or args.weights or args.profile!='warehouse':
+            p.error('--pose-only excludes object options')
+        args.pose = True
+    else:
+        net = cv2.dnn.readNetFromONNX(weights(args.weights,args.profile))
     if args.pose:
-        from rtmlib import Wholebody, draw_skeleton
-        pose = Wholebody(mode='lightweight',backend='onnxruntime',device='cpu')
+        from rtmlib import draw_skeleton
+        import whole_pose
+        pose = whole_pose.load()
     if args.plates:
         from nomeroff_net import pipeline
         from nomeroff_net.tools import unzip
@@ -153,7 +164,7 @@ def main():
     try:
         with (args.out/'frames.jsonl').open('x') as log:
             while ok:
-                boxes = detect(net,frame,labels,args.threshold)
+                boxes = [] if args.pose_only else detect(net,frame,labels,args.threshold)
                 objects,events = count.update(boxes)
                 total += len(events)
                 row = dict(frame=n,ms=cap.get(cv2.CAP_PROP_POS_MSEC),objects=objects,crossings=events,total=total)
@@ -166,9 +177,10 @@ def main():
                         result = list(unzip(ocr([file])))
                         row['plate_candidates'] = list(map(str,result[-1][0])) if result else []
                 if args.pose:
-                    points,score = pose(frame)
+                    points,score,metrics = whole_pose.infer(pose,frame)
+                    row['pose_metrics'] = metrics
                     row['pose'] = [points.tolist(),score.tolist()]
-                    if not args.headless:
+                    if not args.headless and metrics:
                         frame = draw_skeleton(frame,points,score,kpt_thr=.5)
                 print(json.dumps(row,ensure_ascii=True),file=log,flush=True)
                 n += 1
@@ -177,8 +189,15 @@ def main():
                         x,y,r,b = o['box']
                         cv2.rectangle(frame,(x,y),(r,b),(0,240,170),2)
                         cv2.putText(frame,o['label']+' '+o['id'],(x,max(18,y)),0,.55,(0,240,170),2)
-                    cv2.line(frame,(0,frame.shape[0]//2),(frame.shape[1],frame.shape[0]//2),(0,220,255),2)
-                    cv2.putText(frame,f'Crossings {total} | {n/max(.001,time.monotonic()-started):.1f} fps',(8,25),0,.65,(255,255,255),2)
+                    if not args.pose_only:
+                        cv2.line(frame,(0,frame.shape[0]//2),(frame.shape[1],frame.shape[0]//2),(0,220,255),2)
+                    status = '' if args.pose_only else f'Crossings {total} '
+                    if args.pose:
+                        status += f'People {len(metrics)} '
+                        if metrics:
+                            first = metrics[0]
+                            status += f"{first['visible']}/133 L{first['left_hand']} R{first['right_hand']}"
+                    cv2.putText(frame,f'{status} | {n/max(.001,time.monotonic()-started):.1f} fps',(8,25),0,.65,(255,255,255),2)
                     cv2.imshow('XRay Lab | Esc',frame)
                     if cv2.waitKey(1)==27 or cv2.getWindowProperty('XRay Lab | Esc',cv2.WND_PROP_VISIBLE)<1:
                         break
