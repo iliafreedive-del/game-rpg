@@ -760,3 +760,46 @@ test('point, hand and clean views remain selectable',()=>{
   assert.equal(h.evalIn('mode'),m)
  }
 })
+
+test('second classifier rescues only consecutive car hints and never confirms a crossing',()=>{
+ const {decode}=visionHarness().evalIn('sceneVision')
+ const tick=(score=.22,accept=true,k=2)=>{
+  const d=new Float32Array(116)
+  d.set([60,80,40,30]);d[4+k]=score
+  return decode(d,1,false,()=>accept)[0]
+ }
+ assert.equal(tick().possible,false)
+ const a=tick()
+ assert.ok(a.possible&&a.secondLook&&a.tentative&&!a.confirmed)
+ assert.equal(tick(.22,false).possible,false)
+ tick(0)
+ assert.equal(tick().possible,false)
+ assert.equal(tick(.9,false).confirmed,true)
+ tick(.21,true,7)
+ assert.equal(tick(.21,true,7).possible,false)
+})
+test('browser loads trained coefficients and rejects blank and padded crops',()=>{
+ const h=visionHarness()
+ for(const f of ['vehicle-weights.js','vehicle-check.js'])h.evalIn(fs.readFileSync(path.join(__dirname,f),'utf8'))
+ assert.equal(h.evalIn('carWeights.length'),129)
+ assert.ok(h.evalIn('Number.isFinite(vehicleMargin(new Uint8Array(1024)))'))
+ assert.equal(h.evalIn('checkVehicle({x:0,y:0,r:32,b:32},new Uint8Array(4096),32,32,0,0)'),false)
+ assert.equal(h.evalIn('checkVehicle({x:0,y:0,r:32,b:32},null,32,32,1,1)'),false)
+})
+test('room ignores the driving crop and hides road counters',()=>{
+ const h=visionHarness()
+ h.elements.detectSize.value='drive'
+ h.elements.room.onclick()
+ assert.ok(h.evalIn('roomMode&&!factoryMode'))
+ assert.ok(h.elements.gate.hidden&&h.elements.roadControls.hidden)
+ assert.equal(h.evalIn('sceneVision.resolution(false)'),512)
+ h.elements.cars.onclick()
+ assert.equal(h.evalIn('roomMode'),false)
+ assert.equal(h.elements.gate.hidden,false)
+})
+test('lateral jump discards partial repetition and keeps totals',()=>{
+ const h=visionHarness()
+ h.evalIn('resetWorkout();workout.squat=2;rep={phase:"down",count:2};workout.anchor={center:.15,t:100};analyzePose(Array.from({length:33},()=>({x:.8,y:.3})),200,"squat")')
+ assert.equal(h.evalIn('rep.phase'),undefined)
+ assert.equal(h.evalIn('workout.squat'),2)
+})

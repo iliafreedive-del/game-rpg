@@ -133,7 +133,7 @@ const traffic=(()=>{
  }
  return {plate:id=>states.get(id)?.plate,detach(){generation++;states.clear();$("gateNow").textContent="Транспорт в кадре · —"},observe,normalize,reset,vote,summary,update,show}
 })()
-let factoryMode=false
+let factoryMode=false,roomMode=false
 const factoryNames=['Штрихкод','Авто','Коробка','Огонь','Погрузчик','Контейнер','Перчатки','Каска','Лестница','Номер','Человек','QR-код','Знак','Жилет','Дым','Конус','Светофор','Грузовик','Фургон','Паллета']
 const sceneVision=(()=>{
  const depotURL='https://huggingface.co/MTerryJack/Element-Detect-WarehouseLogistics/resolve/4b37c4f133cc0b5e13007d272fcfd209700d6615/weights.onnx'
@@ -174,6 +174,7 @@ const sceneVision=(()=>{
   samples=0;lateFrames=0;completionTimes.length=0;lastFrame=-1;$('inference').textContent='Жду первый кадр';traffic.detach();epoch++;tracks=[];serial=0;last=-Infinity;layer=null;failed=false}
  let modelWidth,modelHeight,requestedShape
  function resolution(file){
+  if(roomMode)return file?640:512
   if(factoryMode)return 640
   const choice=$('detectSize').value
   return choice==='320'?320:choice==='640'||file?640:512
@@ -336,7 +337,7 @@ const sceneVision=(()=>{
   a.mx=(a.mx||0)*(1-alpha)+x*alpha
   a.my=(a.my||0)*(1-alpha)+y*alpha
  }
- function decode(data,count=8400,depot=false){
+ function decode(data,count=8400,depot=false,verify=null){
   const candidates=[],found=[]
   for(let i=0;i<count;i++){
    let score=.17,k=-1
@@ -349,6 +350,9 @@ const sceneVision=(()=>{
   for(const a of candidates.sort((a,b)=>b.score-a.score)){
    if(found.some(b=>a.k===b.k&&iou(a,b)>.48))continue
    found.push(a);if(found.length===30)break
+  }
+  if(verify&&!depot)for(const a of found){
+   if(a.k===2&&a.score>=.20&&a.score<.52)a.checkedCar=verify(a)
   }
   return assign(found)
  }
@@ -381,13 +385,14 @@ const sceneVision=(()=>{
    // Keep weak but repeatable evidence independent of confirmation and counting.
    const floor=[82,85,99].includes(a.k) ? .43 : [2,3,5,7].includes(a.k) ? .26 : Infinity
    a.repeat=a.score>=floor?1+(old&&!old.misses&&!old.gone&&iou(a,old)>=.56?old.repeat||0:0):0
+   a.secondLook=!!(a.checkedCar&&old?.checkedCar&&!old.misses&&!old.gone&&iou(a,old)>=.4)
    a.strong=a.score>=.84?(old&&!old.misses?old.strong||0:0)+1:0
    a.id=old?old.id:++serial
    a.hits=old&&!old.misses?(old.hits||1)+1:1
   }
   for(const a of found){
    a.confirmed=reliable(a)
-   a.possible=!a.confirmed&&a.repeat>=4
+   a.possible=!a.confirmed&&(a.repeat>=4||a.secondLook)
    if(a.possible)a.tentative=true
   }
   tracks=found.concat(pool.filter(a=>(a.misses||0)<2).map(a=>({...a,misses:(a.misses||0)+1})))
@@ -442,7 +447,9 @@ const sceneVision=(()=>{
   const data=out.output0.data,proto=out.output1.data
   if(data.length!==116*count||proto.length!==32*area)throw Error('Размер выхода модели')
   return ()=> {
-   const items=decode(data,count).filter(a=>a.confirmed||a.possible),mask=surface(mw,mh),g=mask.getContext('2d')
+   const verify=typeof checkVehicle==='function'&&typeof carWeights!=='undefined'
+    ? a=>checkVehicle(a,rgba,width,height,dx,dy):null
+   const items=decode(data,count,false,verify).filter(a=>a.confirmed||a.possible),mask=surface(mw,mh),g=mask.getContext('2d')
    for(const a of items){
     const color=[0,2,4].map(p=>Math.round(140+110*Math.cos(a.id*2.4+p)))
     const single=g.createImageData(mw,mh)
@@ -505,7 +512,7 @@ const sceneVision=(()=>{
   pending=new Promise(resolve=>{finish=resolve})
   try{
    const depot=factoryMode,requested=resolution(file)
-   const drive=!depot&&$('detectSize').value==='drive'
+   const drive=!roomMode&&!depot&&$('detectSize').value==='drive'
    const band=drive&&roadBand(video.videoWidth,video.videoHeight)
    const dims=shape(requested,video.videoWidth,drive?band.height:video.videoHeight,!depot&&requested===640||!file&&$('detectSize').value==='auto')
    if(drive&&requested===512&&video.videoWidth<video.videoHeight)dims.splice(0,2,512,384)
@@ -554,7 +561,7 @@ const sceneVision=(()=>{
    }
    const cut=sceneChanged(layer?.ref,ref)
    const seconds=file?video.currentTime:now/1000
-   const pause=drive?'В движении':depot?'':checkBackground(ref,seconds,cut)
+   const pause=roomMode?'':drive?'В движении':depot?'':checkBackground(ref,seconds,cut)
    if(cut){tracks=[];traffic.detach()}
    layer=result()
    if(drive)remapRoad(layer,band,frame)
@@ -572,11 +579,15 @@ const sceneVision=(()=>{
    $('inference').textContent='Обработано '+samples+' · '+rate+Math.round(stamp-began)+' мс'
    $('inference').style.color='#64efbf'
    $('carView').disabled=!layer.mask
-   const task=!depot&&traffic.update({...layer,items:layer.items.filter(a=>!a.tentative)},frame,file?video.currentTime:now/1000,file)
+   const task=!roomMode&&!depot&&traffic.update({...layer,items:layer.items.filter(a=>!a.tentative)},frame,file?video.currentTime:now/1000,file)
    if(file)await task
    if(id!==epoch)return
    const definite=layer.items.filter(a=>!a.tentative),uncertain=layer.items.length-definite.length
    $('carsHUD').textContent=$('status').textContent=(depot?'Склад · в кадре '+definite.length+' · '+[...new Set(definite.map(a=>factoryNames[a.k-80]))].join(', '):(model.detect?'Резерв · только рамки · ':'YOLO '+modelWidth+'×'+modelHeight+' · ')+'Транспорт в кадре · '+definite.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+(pause?'Счёт на паузе':traffic.summary()) )+(uncertain?' · ≈ требуют проверки · '+uncertain:'')
+   if(roomMode){
+    const people=definite.filter(a=>a.k===0).length
+    $('carsHUD').textContent=$('status').textContent='Весь кадр · людей '+people+' · других объектов '+(definite.length-people)+(uncertain?' · требуют проверки '+uncertain:'')+(model.detect?' · резервная модель':'')
+   }
    $('sceneInfo').textContent='В кадре · '+layer.items.length+'   /   '+Math.round(stamp-last)+' мс'
   }catch(e){if(id===epoch){failed=true;model=null;$('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error(factoryMode?'Не удалось запустить модель склада. Проверь интернет.':'Не удалось запустить детектор транспорта. Проверь интернет.')}}
   finally{busy=false;finish()}
@@ -584,7 +595,7 @@ const sceneVision=(()=>{
  function draw(){
   if(demo){$('sceneInfo').textContent='Включи камеру для поиска объектов';return}
   function line(){
-   if(factoryMode)return
+   if(factoryMode||roomMode)return
    if($('detectSize').value==='drive'){
     const band=roadBand(W,H)
     ctx.save();ctx.fillStyle='#73ffde'
@@ -611,7 +622,7 @@ const sceneVision=(()=>{
   }
   const {items,mask,dx,dy,sw,sh}=layer,m=$('mirror').checked
   ctx.save();if(m){ctx.translate(W,0);ctx.scale(-1,1)}
-  const view=mask?$('carView').value:'boxes'
+  const view=roomMode?'color':mask?$('carView').value:'boxes'
   if(items.length&&!window.clipActive&&video.readyState>=2&&layer.checkedTime!==key){
    layer.checkedTime=key
    const current=gray(video)
@@ -650,7 +661,7 @@ const sceneVision=(()=>{
    if(a.gone)continue
    const x=(m?1-(a.r-dx)/sw:(a.x-dx)/sw)*W+(m?-1:1)*(a.mx||0)*W,y=(a.y-dy)*H/sh+(a.my||0)*H
    ctx.strokeStyle=a.tentative?"#ffd05a":a.color;ctx.strokeRect(x,y,(a.r-a.x)*W/sw,(a.b-a.y)*H/sh)
-   const title=(a.tentative?"≈ ":"")+(a.k>=80?factoryNames[a.k-80]:traffic.plate(a.id)||labels[a.k])+' #'+a.id+' '+Math.round(a.score*100)+'%',width=ctx.measureText(title).width+10
+   const title=(a.tentative?(a.secondLook?"≈+ ":"≈ "):"")+(a.k>=80?factoryNames[a.k-80]:traffic.plate(a.id)||labels[a.k])+' #'+a.id+' '+Math.round(a.score*100)+'%',width=ctx.measureText(title).width+10
    const tx=Math.max(0,Math.min(W-width,x));let ty=Math.max(tag,y)
    const overlaps=()=>placed.some(([l,r,b])=>tx<r&&tx+width>l&&Math.abs(ty-b)<tag+1)
    while(ty>=2*tag+1&&overlaps())ty-=tag+2
@@ -919,6 +930,17 @@ function analyzePose(raw,t,kind){
  const p=raw.map(v=>v&&(v.visibility??1)>=.38?xy(v):null)
  const angles=[11,12,23,24].map(i=>joint(p,i))
  if(kind==='body')return angles
+ // Never complete a repetition with another subject after a large lateral jump.
+ const shoulders=[p[11],p[12]].filter(Boolean)
+ if(shoulders.length===2){
+  const center=(p[11].x+p[12].x)/2/W,old=workout.anchor
+  if(old&&(Math.abs(old.center-center)>.21||t-old.t>550||t<old.t)){
+   rep={count:rep.count}
+   delete workout.baseline
+   for(const v of Object.values(workout.positions))v.on=false
+  }
+  workout.anchor={center,t}
+ }
  // Front view foreshortens thighs. Require both legs and a standing baseline.
  let compressed=false
  if([11,12,23,24,25,26,27,28].every(i=>p[i])){
@@ -1104,7 +1126,7 @@ $('analyzeClip').onclick=async()=>{
   video.classList.add('live');$('camera').textContent='Закрыть видео'
   if(mode==='objects'){
    traffic.reset()
-   info.textContent=factoryMode?'Загрузка модели склада…':'Загрузка детектора транспорта…'
+   info.textContent=roomMode?'Загрузка модели объектов…':factoryMode?'Загрузка модели склада…':'Загрузка детектора транспорта…'
    button.textContent='Загружаю модель…'
    const frames=Math.ceil(video.duration*6)
    for(let i=0;i<frames;i++){
@@ -1116,9 +1138,9 @@ $('analyzeClip').onclick=async()=>{
     draw({})
     bar.value=Math.floor(100*(i+1)/frames)
     button.textContent='Разбор · '+bar.value+'%'
-    info.textContent='Кадр '+(i+1)+' из '+frames+(factoryMode?' · Склад':' · '+traffic.summary())
+    info.textContent='Кадр '+(i+1)+' из '+frames+(roomMode?' · Люди и предметы':factoryMode?' · Склад':' · '+traffic.summary())
    }
-   info.textContent=$('status').textContent=factoryMode?'Готово · склад · обработано кадров '+frames:'Готово · '+traffic.summary()
+   info.textContent=$('status').textContent=roomMode?'Готово · весь кадр · обработано кадров '+frames:factoryMode?'Готово · склад · обработано кадров '+frames:'Готово · '+traffic.summary()
    return
   }
   $('status').textContent=info.textContent='Загрузка модели позы…'
@@ -1178,18 +1200,25 @@ const defaultTitle=$('introTitle').textContent,defaultText=$('introText').textCo
 window.updateCarsUI=()=>{
  const active=mode==='objects'
  $('warehouseNote').hidden=!(active&&factoryMode)
- $('roadControls').hidden=factoryMode
- $('gate').hidden=!active||factoryMode
+ $('roadControls').hidden=factoryMode||roomMode
+ $('room').textContent=active&&roomMode?'Люди и предметы · перезапустить':'Люди и предметы · весь кадр'
+ $('gate').hidden=!active||factoryMode||roomMode
  $('warehouse').textContent=active&&factoryMode?'Склад · перезапустить':'Склад · коробки, погрузчики, СИЗ'
- $('cars').textContent=active&&!factoryMode?'Машины · перезапустить детектор':'Машины · включить распознавание'
+ $('cars').textContent=active&&!factoryMode&&!roomMode?'Машины · перезапустить детектор':'Машины · включить распознавание'
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.4.8':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.4.9':defaultTitle
  $('introText').textContent=active?'Для парковки и дальних машин выбери «Дальний план». Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
+ if(active&&roomMode){
+  $('introTitle').textContent='Люди и предметы · 0.4.9'
+  $('introText').textContent='Анализ всего кадра. Для коробок и погрузчиков выбери «Склад».'
+  $('start').textContent='Включить камеру'
+  $('carsHUD').textContent='Весь кадр · камера или видеофайл'
+ }
  if(active&&factoryMode){
-  $('introTitle').textContent='Склад · 0.4.8'
+  $('introTitle').textContent='Склад · 0.4.9'
   $('introText').textContent='Наведи камеру на коробки или технику. Первая загрузка модели около 12 МБ.'
   $('start').textContent='Включить камеру склада'
   $('carsHUD').textContent='Склад · камера или видеофайл'
@@ -1197,6 +1226,7 @@ window.updateCarsUI=()=>{
 }
 function selectCars(depot=false){
  if(window.clipActive){$('carsHUD').hidden=false;$('carsHUD').textContent='Сначала закрой видео';return}
+ roomMode=depot==="room"
  factoryMode=depot===true
  if(!running){facing='environment';$('mirror').checked=false}
  setMode('objects')
@@ -1207,13 +1237,15 @@ $('detectSize').onchange=()=>{
   $('carsHUD').textContent=running?'Переключаю детализацию…':'Настройки применены'
  }
 }
+$('room').onclick=()=>selectCars('room')
+if(window.location?.hash==='#room')selectCars('room')
 $('cars').onclick=()=>selectCars(false)
 $('warehouse').onclick=()=>selectCars(true)
 if(window.location?.hash==='#warehouse')selectCars(true)
 if(window.location?.hash==='#cars')selectCars()
 if(window.location?.hash==='#drive'){$('detectSize').value='drive';selectCars()}
 if(window.location?.hash==='#parking'){$('detectSize').value='640';selectCars()}
-window.addEventListener('hashchange',()=>{if(window.location?.hash==='#drive'&&!window.clipActive){$('detectSize').value='drive';selectCars();return}if(window.location?.hash==='#parking'&&!window.clipActive){$('detectSize').value='640';selectCars();return}if(['#cars','#warehouse'].includes(window.location?.hash))selectCars(window.location.hash==='#warehouse')})
+window.addEventListener('hashchange',()=>{if(window.location?.hash==='#room'){selectCars('room');return}if(window.location?.hash==='#drive'&&!window.clipActive){$('detectSize').value='drive';selectCars();return}if(window.location?.hash==='#parking'&&!window.clipActive){$('detectSize').value='640';selectCars();return}if(['#cars','#warehouse'].includes(window.location?.hash))selectCars(window.location.hash==='#warehouse')})
 
 $('carView').onchange=$('lineVisible').onchange=()=>{
  if(mode==='objects'&&window.clipActive&&running)draw({})
