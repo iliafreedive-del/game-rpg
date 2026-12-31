@@ -592,3 +592,24 @@ test('warehouse is independent from traffic and rejects a single person guess',(
  assert.equal(h.evalIn('factoryMode'),false)
  assert.equal(h.elements.roadControls.hidden,false)
 })
+test('shelf search suppresses duplicate labels, oversized regions and competing books',()=>{
+ const ctx=vm.createContext({})
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'shelf.js'),'utf8'),ctx)
+ const row={target:true,score:.13,box:{xmin:10,ymin:20,xmax:65,ymax:70}}
+ assert.equal(ctx.shelfBoxes([row,row],200,200).length,1)
+ assert.equal(ctx.shelfBoxes([row,{...row,score:.25,target:false}],200,200).length,0)
+ assert.equal(ctx.shelfBoxes([row],70,70).length,0)
+ assert.equal(ctx.shelfBoxes([{...row,score:.03}],200,200).length,0)
+})
+test('extracts portrait preview with side bars, keeps ordinary photos',()=>{
+ const ctx=vm.createContext({})
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'shelf.js'),'utf8'),ctx)
+ const data=new Uint8Array(100*200*4).fill(200)
+ const g={getImageData(){return {data}}}
+ assert.equal(ctx.cameraArea(g,100,200),null)
+ for(let y=10;y<150;y++){
+  data.fill(0,y*400,y*400+40)
+  data.fill(0,y*400+360,y*400+400)
+ }
+ assert.deepEqual({...ctx.cameraArea(g,100,200)},{x:10,y:10,width:80,height:140})
+})
