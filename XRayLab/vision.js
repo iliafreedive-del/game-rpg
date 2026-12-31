@@ -1422,3 +1422,23 @@ function setupSamples(){
  }
 }
 setupSamples()
+
+async function laptopZip(){
+ const files=['start-laptop.cmd','laptop.py','LAPTOP.md']
+ return datasetZip(await Promise.all(files.map(async name=>{
+  const r=await fetch('./'+name+'?v=cpu1')
+  if(!r.ok)throw Error(name)
+  const data=await r.text()
+  if(!data.startsWith({'start-laptop.cmd':'@echo off','laptop.py':'"""Local CPU','LAPTOP.md':'# Hedin'}[name]))throw Error(name)
+  return [name,data.replace(/\r?\n/g,'\r\n')]
+ })))
+}
+if($('getPC'))$('getPC').onclick=async function(){
+ this.disabled=true
+ this.textContent='Собираю архив…'
+ try{
+  download(await laptopZip(),'HedinVision-PC.zip')
+  this.textContent='Скачать ещё раз · Windows'
+ }catch{this.textContent='Не удалось скачать · повторить'}
+ finally{this.disabled=false}
+}

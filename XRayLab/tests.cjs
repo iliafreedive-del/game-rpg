@@ -30,7 +30,7 @@ function harness(opts={}) {
   class HandModel {constructor(){this.sends=0}setOptions(){}initialize(){return Promise.resolve()}onResults(fn){this.result=fn}async send(){this.sends++;const points=Array.from({length:21},(_,i)=>({x:.3+i*.003,y:.4+i*.002}));points[0]={x:.3,y:.55};points[9]={x:.3,y:.36};this.result({multiHandLandmarks:[points]})}close(){}}const window={Holistic:opts.noModel?undefined:Model,Hands:opts.dedicated?HandModel:undefined,MediaRecorder:Recorder,addEventListener(){}};
   const getUserMedia=async()=>{if(opts.denied){let e=Error('denied');e.name='NotAllowedError';throw e}return trackStream()};
   const sandbox={document:doc,window,Holistic:Model,MediaRecorder:Recorder,navigator:{mediaDevices:opts.noMedia?null:{getUserMedia}},performance:{now:()=>now},requestAnimationFrame:fn=>{callbacks.push(fn)},console,Math,Blob,URL:{createObjectURL:()=> 'blob:test',revokeObjectURL(){}},setTimeout:(fn,delay)=>{const id=++timerId;timers.set(id,{fn,delay});return id},clearTimeout:id=>timers.delete(id)};
-  vm.createContext(sandbox);vm.runInContext(src,sandbox);
+  Object.assign(sandbox,{TextEncoder,Blob});vm.createContext(sandbox);vm.runInContext(src,sandbox);
   const evalIn=code=>vm.runInContext(code,sandbox);
   async function frame(t=600){now=t;const batch=callbacks;callbacks=[];elements.video.currentTime++;for(const fn of batch)await fn(t);await new Promise(r=>setImmediate(r))}
   const settle=()=>new Promise(r=>setImmediate(r));
@@ -802,4 +802,11 @@ test('lateral jump discards partial repetition and keeps totals',()=>{
  h.evalIn('resetWorkout();workout.squat=2;rep={phase:"down",count:2};workout.anchor={center:.15,t:100};analyzePose(Array.from({length:33},()=>({x:.8,y:.3})),200,"squat")')
  assert.equal(h.evalIn('rep.phase'),undefined)
  assert.equal(h.evalIn('workout.squat'),2)
+})
+test('Windows archive includes the launcher, local detector and instructions',async()=>{
+ const h=visionHarness()
+ h.evalIn('globalThis.fetch=async url=>({ok:true,text:async()=>url.includes(".cmd")?"@echo off":url.includes(".py")?\'"""Local CPU\':"# Hedin"})')
+ const blob=await h.evalIn('laptopZip()')
+ const s=await blob.text()
+ for(const name of ['start-laptop.cmd','laptop.py','LAPTOP.md'])assert.ok(s.includes(name))
 })

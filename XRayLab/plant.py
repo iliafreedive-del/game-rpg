@@ -135,7 +135,14 @@ def run(a):
         cams=[Camera(1,'')]
     else:
         cams=load(json.loads(Path(a.config).read_text(encoding='utf-8-sig')))
-    net=Heavy(a.model,a.device,a.threshold)
+    if a.model=='laptop':
+        from laptop import CPU
+        a.device='cpu'
+        a.batch=1
+        cv2.setNumThreads(max(1,min(3,(os.cpu_count() or 2)-1)))
+        net=CPU(a.threshold)
+    else:
+        net=Heavy(a.model,a.device,a.threshold)
     folder=Path(a.out)
     folder.mkdir(parents=True,exist_ok=True)
     queue=collections.deque(cams)
@@ -181,7 +188,7 @@ if __name__=='__main__':
     src.add_argument('--config')
     src.add_argument('--image')
     p.add_argument('--device',default='cuda:0')
-    p.add_argument('--model',choices=MODELS,default='mask')
+    p.add_argument('--model',choices=[*MODELS,"laptop"],default='mask')
     p.add_argument('--batch',type=int,default=2)
     p.add_argument('--threshold',type=float,default=.65)
     p.add_argument('--ttl',type=float,default=2)
