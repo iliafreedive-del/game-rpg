@@ -375,11 +375,18 @@ const sceneVision=(()=>{
    a.stable=!!old?.confirmed&&!old.misses&&old.hits>=3&&iou(a,old)>.32
    a.soft=a.score<.38?(old?.soft||0)+1:0
    a.tentative=[2,3,5,7].includes(a.k)&&a.score<.38
+   // Keep weak but repeatable evidence independent of confirmation and counting.
+   const floor=[82,85,99].includes(a.k) ? .43 : [2,3,5,7].includes(a.k) ? .26 : Infinity
+   a.repeat=a.score>=floor?1+(old&&!old.misses&&!old.gone&&iou(a,old)>=.56?old.repeat||0:0):0
    a.strong=a.score>=.84?(old&&!old.misses?old.strong||0:0)+1:0
    a.id=old?old.id:++serial
    a.hits=old&&!old.misses?(old.hits||1)+1:1
   }
-  for(const a of found)a.confirmed=reliable(a)
+  for(const a of found){
+   a.confirmed=reliable(a)
+   a.possible=!a.confirmed&&a.repeat>=4
+   if(a.possible)a.tentative=true
+  }
   tracks=found.concat(pool.filter(a=>(a.misses||0)<2).map(a=>({...a,misses:(a.misses||0)+1})))
   return found
  }
@@ -412,7 +419,7 @@ const sceneVision=(()=>{
   if(depot){
    if(out.output0.data.length!==24*count)throw Error('Неверная модель склада')
    return ()=>{
-    const items=decode(out.output0.data,count,true).filter(reliable)
+    const items=decode(out.output0.data,count,true).filter(a=>a.confirmed||a.possible)
     for(const a of items)a.color=['#75ffda','#ffd379','#92caff'][a.id%3]
     return {items,dx,dy,sw,sh}
    }
@@ -420,7 +427,7 @@ const sceneVision=(()=>{
   const data=out.output0.data,proto=out.output1.data
   if(data.length!==116*count||proto.length!==32*area)throw Error('Размер выхода модели')
   return ()=> {
-   const items=decode(data,count).filter(reliable),mask=surface(mw,mh),g=mask.getContext('2d')
+   const items=decode(data,count).filter(a=>a.confirmed||a.possible),mask=surface(mw,mh),g=mask.getContext('2d')
    for(const a of items){
     const color=[0,2,4].map(p=>Math.round(140+110*Math.cos(a.id*2.4+p)))
     const single=g.createImageData(mw,mh)
@@ -467,7 +474,7 @@ const sceneVision=(()=>{
     const [x,y,w,h]=obj.bbox
     items.push({x,y,r:x+w,b:y+h,k:ids[obj.class],score:obj.score,color:'#6fffd4'})
    }
-   return {items:assign(items).filter(reliable),dx:0,dy:0,sw:frame.width,sh:frame.height}
+   return {items:assign(items).filter(a=>a.confirmed||a.possible),dx:0,dy:0,sw:frame.width,sh:frame.height}
   }
  }
  let pending=Promise.resolve(),capture
@@ -542,7 +549,8 @@ const sceneVision=(()=>{
    const task=!depot&&traffic.update({...layer,items:layer.items.filter(a=>!a.tentative)},frame,file?video.currentTime:now/1000,file)
    if(file)await task
    if(id!==epoch)return
-   $('carsHUD').textContent=$('status').textContent=depot?'Склад · в кадре '+layer.items.length+' · '+[...new Set(layer.items.map(a=>factoryNames[a.k-80]))].join(', '):(model.detect?'Резерв · только рамки · ':'YOLO '+modelWidth+'×'+modelHeight+' · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+(pause?'Счёт на паузе':traffic.summary())
+   const definite=layer.items.filter(a=>!a.tentative),uncertain=layer.items.length-definite.length
+   $('carsHUD').textContent=$('status').textContent=(depot?'Склад · в кадре '+definite.length+' · '+[...new Set(definite.map(a=>factoryNames[a.k-80]))].join(', '):(model.detect?'Резерв · только рамки · ':'YOLO '+modelWidth+'×'+modelHeight+' · ')+'Транспорт в кадре · '+definite.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+(pause?'Счёт на паузе':traffic.summary()) )+(uncertain?' · ≈ требуют проверки · '+uncertain:'')
    $('sceneInfo').textContent='В кадре · '+layer.items.length+'   /   '+Math.round(stamp-last)+' мс'
   }catch(e){if(id===epoch){failed=true;model=null;$('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error(factoryMode?'Не удалось запустить модель склада. Проверь интернет.':'Не удалось запустить детектор транспорта. Проверь интернет.')}}
   finally{busy=false;finish()}
@@ -942,7 +950,7 @@ function drawSport(r){
    lastSample=t
    const raw=track.raw||p,angles=analyzePose(raw,t,mode)
    const spatial=spatialPose(raw,track.world,t,historyPose.at(-1))
-   const {points:overlay,estimated}=forecast(raw,t)
+   const {points:overlay,estimated}=forecast(p.map((q,i)=>({...q,visibility:raw[i].visibility})),t)
    track.overlay=overlay
    historyPose.push({t,mode,positions:workout.hits.filter(e=>e.at_ms<=t&&e.confirmed==null).map(e=>{e.confirmed=t;return {...e}}),spatial,estimated,push:workout.push,squat:workout.squat,count:rep.count,angles,points:raw.map(v=>[v.x,v.y,v.z??null,v.visibility??null])})
    displaySpace(historyPose.at(-1))
@@ -1097,9 +1105,11 @@ $('analyzeClip').onclick=async()=>{
    if(!await sceneVision.verifyHuman(frame,video,i*100))frame=null
    if(token!==session)return
    if(frame?.length)detected++
-   if(frame?.length)stableTracks.poseLandmarks={points:frame,raw:frame,world,at:i*100}
-   else delete stableTracks.poseLandmarks
-   draw({poseLandmarks:frame})
+   if(frame?.length){
+    storeTrack('poseLandmarks',frame,i*100)
+    Object.assign(stableTracks.poseLandmarks,{raw:frame,world})
+   }else{delete stableTracks.poseLandmarks;memory=[]}
+   draw({poseLandmarks:stableTracks.poseLandmarks?.points})
    bar.value=Math.min(99,Math.floor(10*(i+1)/video.duration))
    button.textContent='Разбор · '+bar.value+'%'
    info.textContent=$('status').textContent='Кадр '+(i+1)+' из '+Math.ceil(video.duration*10)+' · с позой '+detected
@@ -1137,11 +1147,11 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.4.5':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.4.6':defaultTitle
  $('introText').textContent=active?'Для парковки и дальних машин выбери «Дальний план». Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
  if(active&&factoryMode){
-  $('introTitle').textContent='Склад · 0.4.5'
+  $('introTitle').textContent='Склад · 0.4.6'
   $('introText').textContent='Наведи камеру на коробки или технику. Первая загрузка модели около 12 МБ.'
   $('start').textContent='Включить камеру склада'
   $('carsHUD').textContent='Склад · камера или видеофайл'

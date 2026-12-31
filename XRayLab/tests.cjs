@@ -729,3 +729,46 @@ test('person verification remaps the captured frame if compact inference falls b
  })()`)
  assert.equal(result,'false,true,1x3x640x640,1x3x640x640')
 })
+
+test('repeatable distant vehicles and packages are hints only, reset on missing frame',()=>{
+ for(const [k,score] of [[2,.29],[82,.47],[85,.46],[99,.47]]){
+  const v=visionHarness().evalIn('sceneVision')
+  function tick(s=score,x=80){
+   const data=new Float32Array(k>=80?24:116)
+   data.set([x,50,18,14]);data[4+k%80]=s
+   return v.decode(data,1,k>=80)[0]
+  }
+  for(let i=0;i<3;i++)assert.equal(tick().possible,false)
+  const hint=tick()
+  assert.ok(hint.possible&&hint.tentative&&!hint.confirmed)
+  assert.equal(tick(0),undefined)
+  assert.equal(tick().possible,false)
+  tick();tick()
+  assert.equal(tick(score,86).possible,false)
+  assert.equal(tick(.95,86).confirmed,true)
+ }
+})
+test('repeating weak people never become item hints',()=>{
+ const v=visionHarness().evalIn('sceneVision')
+ for(let i=0;i<8;i++){
+  const a=v.decode([80,50,18,14,.47],1)[0]
+  assert.ok(!a.confirmed&&!a.possible)
+ }
+})
+test('collapsed and duplicate palms do not generate extra hands',()=>{
+ const h=harness()
+ h.evalIn('freshHands({leftHandLandmarks:Array(21).fill({x:.5,y:.5})},0)')
+ assert.equal(h.evalIn('Object.keys(stableTracks).length'),0)
+ h.evalIn('const palm46=demoData(0).leftHandLandmarks;freshHands({leftHandLandmarks:palm46,rightHandLandmarks:palm46},100)')
+ assert.equal(h.evalIn('Object.keys(stableTracks).length'),1)
+})
+test('body smoothing resets after occlusion and after a gap',()=>{
+ const h=harness()
+ h.evalIn('const pose46=(x,v,t)=>storeTrack("poseLandmarks",Array.from({length:33},()=>({x,y:.5,visibility:v})),t);pose46(.4,1,0);pose46(.41,1,100)')
+ const x=()=>h.evalIn('stableTracks.poseLandmarks.points[15].x')
+ assert.ok(x()>.4&&x()<.41)
+ h.evalIn('pose46(.1,.1,200);pose46(.5,1,300)')
+ assert.equal(x(),.5)
+ h.evalIn('pose46(.52,1,800)')
+ assert.equal(x(),.52)
+})
