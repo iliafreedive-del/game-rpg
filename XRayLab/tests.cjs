@@ -635,3 +635,43 @@ test('weak vehicle evidence only extends a stable track twice and never invents 
  assert.equal(tick(.29,160).confirmed,false)
  assert.equal(tick(0),undefined)
 })
+test('empty kitchen scores, rival classes and unrelated boxes cannot authorize the skeleton',()=>{
+ const v=visionHarness().evalIn('sceneVision')
+ const p=Array.from({length:33},()=>({x:.5,y:.5,visibility:1}))
+ assert.equal(v.torso(p),null)
+ p[11].x=.4;p[12].x=.6
+ const core=v.torso(p)
+ const a=new Float32Array(116)
+ a.set([128,160,120,240,.09])
+ assert.equal(v.personBoxes(a,1,38,0,180,320).length,0)
+ a[4]=.72;a[5]=.8
+ assert.equal(v.personBoxes(a,1,38,0,180,320).length,0)
+ a[5]=0
+ const boxes=v.personBoxes(a,1,38,0,180,320)
+ assert.ok(v.matchHuman(core,boxes))
+ assert.equal(v.matchHuman([{x:.01,y:.01}],boxes),undefined)
+})
+test('stationary person needs two separate observations, loss and restart clear confirmation',()=>{
+ const v=visionHarness().evalIn('sceneVision'),b={x:.2,y:.2,r:.8,b:.9}
+ assert.equal(v.confirmHuman(b,0),false)
+ assert.equal(v.confirmHuman(b,0),false)
+ assert.equal(v.confirmHuman(b,100),true)
+ assert.equal(v.confirmHuman(null,200),false)
+ assert.equal(v.confirmHuman(b,300),false)
+ assert.equal(v.confirmHuman(b,1200),false)
+ v.resetHuman()
+ assert.equal(v.confirmHuman(b,1250),false)
+})
+test('pose loss hides spatial panel and prevents ghost samples',()=>{
+ const h=visionHarness()
+ h.evalIn("mode='body';window.clipActive=true;$('spacePanel').hidden=false;drawSport({})")
+ assert.equal(h.elements.spacePanel.hidden,true)
+ assert.equal(h.evalIn('historyPose.length'),0)
+})
+test('angle change requires comparable measurements',()=>{
+ const f=visionHarness().evalIn('jointChange')
+ const a={t:0,angles:[90,80]}
+ assert.equal(f([a,{...a,t:300}]),'Углы стабильны')
+ assert.equal(f([a,{t:300,angles:[115,80]}]),'Углы меняются')
+ assert.equal(f([a,{t:300,angles:[115,null]}]),'')
+})

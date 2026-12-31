@@ -579,7 +579,72 @@ const sceneVision=(()=>{
  function expired(now,start,end){
   return now-start>850 || now-end>Math.min(460,Math.max(120,(end-start)*1.3+45))
  }
- return {draw,reset,decode,run,motion,reliable,follow,expired,resolution,sceneChanged,shape,frameKey,detectorRate}
+ // A pose proposal never confirms itself. Match visible torso anchors to an
+ // independently classified person on the same captured image.
+ let humanNet,humanGeneration=0,previousHuman=null,humanNote='Человек не подтверждён'
+ function resetHuman(){
+  humanGeneration++;previousHuman=null;humanNote='Человек не подтверждён'
+  delete stableTracks.poseLandmarks
+ }
+ function torso(p){
+  if(!p||p.length<33)return null
+  const good=v=>v&&Number.isFinite(v.x)&&Number.isFinite(v.y)&&v.x>=0&&v.x<=1&&v.y>=0&&v.y<=1&&(v.visibility??1)>=.55
+  const core=[11,12,23,24].map(i=>p[i]).filter(good)
+  if(core.length<2||p.filter(good).length<7)return null
+  if(![11,12].some(i=>good(p[i])))return null
+  if(![23,24].some(i=>good(p[i]))&&![0,2,5,7,8].some(i=>good(p[i])))return null
+  if(!core.some(a=>core.some(b=>Math.hypot(a.x-b.x,a.y-b.y)>.035)))return null
+  return core
+ }
+ function personBoxes(data,n,dx,dy,sw,sh){
+  const boxes=[]
+  for(let i=0;i<n;i++){
+   const score=data[4*n+i]
+   if(!(score>=.42))continue
+   let winner=true
+   for(let j=5;j<84;j++)if(data[j*n+i]>score){winner=false;break}
+   if(!winner)continue
+   const x=(data[i]-dx)/sw,y=(data[n+i]-dy)/sh,w=data[2*n+i]/sw,h=data[3*n+i]/sh
+   if(w>0&&h>0)boxes.push({x:x-w/2,y:y-h/2,r:x+w/2,b:y+h/2,score})
+  }
+  return boxes.sort((a,b)=>b.score-a.score)
+ }
+ function matchHuman(core,boxes){
+  return boxes.find(a=>core.every(p=>p.x>=a.x-.02&&p.x<=a.r+.02&&p.y>=a.y-.02&&p.y<=a.b+.02))
+ }
+ function confirmHuman(box,t){
+  const ok=box&&previousHuman&&t>previousHuman.t&&t-previousHuman.t<800&&iou(box,previousHuman.box)>.28
+  previousHuman=box?{box,t}:null
+  humanNote=ok?'Человек подтверждён':box?'Проверяю человека…':'Человек не подтверждён'
+  return !!ok
+ }
+ async function verifyHuman(p,source,t){
+  const core=torso(p),generation=humanGeneration
+  if(!core){confirmHuman(null,t);return false}
+  const w=source.videoWidth||source.width,h=source.videoHeight||source.height
+  const [width,height]=shape(320,w,h,true),key=width+'x'+height
+  const input=surface(width,height),g=input.getContext('2d')
+  const scale=Math.min(width/w,height/h),sw=w*scale,sh=h*scale,dx=(width-sw)/2,dy=(height-sh)/2
+  g.fillStyle='#727272';g.fillRect(0,0,width,height);g.drawImage(source,dx,dy,sw,sh)
+  if(!humanNet||humanNet.key!==key){
+   humanNote='Загрузка проверки человека…'
+   const old=humanNet
+   const entry={key,promise:timeout(init(320,width,height),45000,'Проверка человека недоступна')}
+   humanNet=entry
+   old?.promise.then(m=>m.session.release?.()).catch(()=>{})
+   entry.promise.catch(()=>{if(humanNet===entry)humanNet=null})
+  }
+  const net=await humanNet.promise
+  if(generation!==humanGeneration)return false
+  if(net.width!==width||net.height!==height)throw Error('Проверка человека не запустилась')
+  const rgba=g.getImageData(0,0,width,height).data,n=width*height,tensor=new Float32Array(3*n)
+  for(let i=0;i<n;i++)for(let j=0;j<3;j++)tensor[i+j*n]=rgba[4*i+j]/255
+  const out=await timeout(net.session.run({images:new ort.Tensor('float32',tensor,[1,3,height,width])}),12000,'Проверка человека не ответила')
+  if(generation!==humanGeneration)return false
+  const boxes=personBoxes(out.output0.data,21*n/1024,dx,dy,sw,sh)
+  return confirmHuman(matchHuman(core,boxes),t)
+ }
+ return {verifyHuman,resetHuman,torso,matchHuman,personBoxes,confirmHuman,humanStatus:()=>humanNote,draw,reset,decode,run,motion,reliable,follow,expired,resolution,sceneChanged,shape,frameKey,detectorRate}
 })()
 
 // The pinned Holistic 0.5.1675471629 bundle maps world_landmarks to "za".
@@ -719,7 +784,7 @@ function resetWorkout(){
 function totals(){
  return 'Приседания · '+workout.squat+'   Отжимания · '+workout.push
 }
-window.resetVision=()=>{sceneVision.reset();resetWorkout()}
+window.resetVision=()=>{sceneVision.resetHuman();sceneVision.reset();resetWorkout()}
 window.resetVision()
 function sampleRep(angle,t,side,compressed=false){
  if(rep.time===t)return
@@ -805,6 +870,19 @@ function analyzePose(raw,t,kind){
  }
  return angles
 }
+function jointChange(rows){
+ const end=rows.at(-1)
+ if(!end)return ''
+ for(let i=rows.length-2;i>=0;i--){
+  const row=rows[i],age=end.t-row.t
+  if(age>650||row.mode!==end.mode)return ''
+  if(age<260)continue
+  const delta=end.angles.map((a,j)=>Number.isFinite(a)&&Number.isFinite(row.angles[j])?Math.abs(a-row.angles[j]):null).filter(Number.isFinite)
+  if(delta.length<2)return ''
+  return Math.max(...delta)>=15?'Углы меняются':'Углы стабильны'
+ }
+ return ''
+}
 function drawSport(r){
  const track=stableTracks.poseLandmarks,t=track?.at,p=r.poseLandmarks,info=$('sportInfo')
  const valid=p&&Number.isFinite(t)&&(window.clipActive||performance.now()-t<350)
@@ -844,7 +922,10 @@ function drawSport(r){
   if(mode==='auto'){
    label=totals()
   }else if(mode!=='body')label+=t-rep.time>350||!rep.time?' · Нужна поза':rep.phase==='down'?' · Вверх':rep.phase==='up'?' · Вниз':' · Старт'
- }else {displaySpace(null);if(mode!=='auto')label+=' · Поиск позы'}
+ }else {
+  displaySpace(null)
+  label=(mode==='body'?'':label+' · ')+sceneVision.humanStatus()
+ }
  if(['auto','squat','push'].includes(mode)){
   const event=workout.events.at(-1)
   const active=valid&&t-rep.time<350
@@ -853,7 +934,7 @@ function drawSport(r){
   $('workout').textContent=(mode==='auto'?positionText()+' · ':'')+hint+' · '+totals()+(event?' · Последний повтор '+(event.duration_ms/1000).toFixed(1)+' с · минимум '+event.min_angle+'°':'')
  }
  ctx.fillStyle='#06121de0';ctx.fillRect(10,10,Math.min(W-20,330),36);ctx.fillStyle='white';ctx.font='bold 17px sans-serif'
- ctx.fillText(label,18,34,W-36);ctx.restore();info.textContent=label
+ ctx.fillText(label,18,34,W-36);ctx.restore();info.textContent=valid?[label,jointChange(historyPose)].filter(Boolean).join(' · '):label
 }
 $('zeroRep').onclick=()=>{resetWorkout();historyPose=[];lastSample=null}
 $('eventLog').onclick=()=>{
@@ -964,6 +1045,8 @@ $('analyzeClip').onclick=async()=>{
    frame=null
    await timeout(active.send({image:video}),30000,'Модель не ответила')
    if(token!==session)return
+   if(!await sceneVision.verifyHuman(frame,video,i*100))frame=null
+   if(token!==session)return
    if(frame?.length)detected++
    if(frame?.length)stableTracks.poseLandmarks={points:frame,raw:frame,world,at:i*100}
    else delete stableTracks.poseLandmarks
@@ -1005,11 +1088,11 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.4.3':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.4.4':defaultTitle
  $('introText').textContent=active?'Для парковки и дальних машин выбери «Дальний план». Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
  if(active&&factoryMode){
-  $('introTitle').textContent='Склад · 0.4.3'
+  $('introTitle').textContent='Склад · 0.4.4'
   $('introText').textContent='Наведи камеру на коробки или технику. Первая загрузка модели около 12 МБ.'
   $('start').textContent='Включить камеру склада'
   $('carsHUD').textContent='Склад · камера или видеофайл'
