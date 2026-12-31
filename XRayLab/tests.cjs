@@ -772,3 +772,20 @@ test('body smoothing resets after occlusion and after a gap',()=>{
  h.evalIn('pose46(.52,1,800)')
  assert.equal(x(),.52)
 })
+test('road crop projects back into full camera coordinates including padding',()=>{
+ const v=visionHarness().evalIn('sceneVision')
+ for(const [width,height] of [[720,1280],[1280,720],[510,802]]){
+  const band=v.roadBand(width,height),full={width,height}
+  assert.ok(band.top+band.height<=height*.71)
+  const l=v.remapRoad({dy:18,sh:340},band,full)
+  for(const t of [0,.5,1])assert.ok(Math.abs((18+t*340-l.dy)/l.sh*height-band.top-t*band.height)<1e-6)
+  assert.equal(l.source,full)
+ }
+})
+test('first road overlay catches a fast lateral displacement beyond eight cells',()=>{
+ const {motion}=visionHarness().evalIn('sceneVision')
+ const p=new Uint8Array(16384),q=p.slice()
+ for(let i=40;i<60;i++)for(let j=40;j<60;j++)p[i*128+j]=q[i*128+j+15]=(i*49+j*71)%256
+ const m=motion(p,q,{x:39,y:39,r:61,b:61},{drive:true})
+ assert.equal(m.x,15);assert.equal(m.y,0)
+})

@@ -318,6 +318,9 @@ const sceneVision=(()=>{
     check(0,0)
     for(let y=cy-8;y<=cy+8;y+=2)for(let x=cx-8;x<=cx+8;x+=2)check(x,y)
    }
+   if(track.drive&&track.mx==null&&best.error>19){
+    for(let y=-12;y<=12;y+=3)for(let x=-18;x<=18;x+=3)check(x,y)
+   }
    const p=best
    for(let y=p.y-1;y<=p.y+1;y++)for(let x=p.x-1;x<=p.x+1;x++)check(x,y)
   }
@@ -406,6 +409,18 @@ const sceneVision=(()=>{
   return a.score>=(a.confirmed ? .54:a.hits>=2 ? .68:.82)
  }
  function surface(width,height=width){const c=document.createElement('canvas');c.width=width;c.height=height;return c}
+ let roadCanvas
+ function roadBand(w,h){
+  const top=Math.round(h*(w<h ? .26 : .12)),bottom=Math.round(h*.70)
+  return {top,height:bottom-top}
+ }
+ function remapRoad(layer,band,full){
+  layer.band={top:band.top/full.height,height:band.height/full.height}
+  layer.sh/=layer.band.height
+  layer.dy-=layer.sh*layer.band.top
+  layer.source=full
+  return layer
+ }
  let inputSurface
  async function infer(source,w,h,depot=false){
   const width=modelWidth,height=modelHeight,mw=width/4,mh=height/4,count=21*(width/32)*(height/32),area=mw*mh
@@ -490,8 +505,11 @@ const sceneVision=(()=>{
   pending=new Promise(resolve=>{finish=resolve})
   try{
    const depot=factoryMode,requested=resolution(file)
-   const dims=shape(requested,video.videoWidth,video.videoHeight,!depot&&requested===640||!file&&$('detectSize').value==='auto')
-   const key=(depot?'warehouse':'road')+dims.join('x')
+   const drive=!depot&&$('detectSize').value==='drive'
+   const band=drive&&roadBand(video.videoWidth,video.videoHeight)
+   const dims=shape(requested,video.videoWidth,drive?band.height:video.videoHeight,!depot&&requested===640||!file&&$('detectSize').value==='auto')
+   if(drive&&requested===512&&video.videoWidth<video.videoHeight)dims.splice(0,2,512,384)
+   const key=(depot?'warehouse':drive?'drive':'road')+dims.join('x')
    if(model&&requestedShape!==key){
     layer=null;tracks=[];traffic.detach()
     const old=model;model=null
@@ -518,12 +536,17 @@ const sceneVision=(()=>{
    if(frame.height!==video.videoHeight)frame.height=video.videoHeight
    frame.getContext('2d').drawImage(video,0,0)
    const ref=gray(frame)
-   let result
-   try{result=model.detect?await fallbackFrame(frame):await infer(frame,frame.width,frame.height,depot)}
+   let result,source=frame
+   if(drive){
+    if(roadCanvas?.width!==frame.width||roadCanvas?.height!==band.height)roadCanvas=surface(frame.width,band.height)
+    source=roadCanvas
+    source.getContext('2d').drawImage(frame,0,band.top,frame.width,band.height,0,0,frame.width,band.height)
+   }
+   try{result=model.detect?await fallbackFrame(source):await infer(source,source.width,source.height,depot)}
    catch(error){
     if(depot||model.detect||id!==epoch)throw error
     model=await timeout(backup(),45000,'Резервная модель не загрузилась')
-    result=await fallbackFrame(frame)
+    result=await fallbackFrame(source)
    }
    if(id!==epoch)return
    if(frame.width!==video.videoWidth||frame.height!==video.videoHeight){
@@ -531,13 +554,16 @@ const sceneVision=(()=>{
    }
    const cut=sceneChanged(layer?.ref,ref)
    const seconds=file?video.currentTime:now/1000
-   const pause=depot?'':checkBackground(ref,seconds,cut)
+   const pause=drive?'В движении':depot?'':checkBackground(ref,seconds,cut)
    if(cut){tracks=[];traffic.detach()}
-   layer=result();stamp=performance.now()
+   layer=result()
+   if(drive)remapRoad(layer,band,frame)
+   stamp=performance.now()
    layer.paused=!!pause
-   if(!depot)$('cameraState').textContent=pause?pause+' · подсчёт на паузе':'Фон стабилен · считаю проезды'
+   if(!depot)$('cameraState').textContent=drive?'В движении · анализ между метками · счёт выключен':pause?pause+' · подсчёт на паузе':'Фон стабилен · считаю проезды'
    layer.ref=ref;layer.started=began;layer.width=frame.width;layer.height=frame.height
    for(const a of layer.items){
+    a.drive=drive
     a.region={x:Math.round((a.x-layer.dx)*128/layer.sw),r:Math.round((a.r-layer.dx)*128/layer.sw),y:Math.round((a.y-layer.dy)*128/layer.sh),b:Math.round((a.b-layer.dy)*128/layer.sh)}
    }
    samples++
@@ -558,7 +584,14 @@ const sceneVision=(()=>{
  function draw(){
   if(demo){$('sceneInfo').textContent='Включи камеру для поиска объектов';return}
   function line(){
-   if(factoryMode||!$('lineVisible').checked)return
+   if(factoryMode)return
+   if($('detectSize').value==='drive'){
+    const band=roadBand(W,H)
+    ctx.save();ctx.fillStyle='#73ffde'
+    for(const y of [band.top,band.top+band.height])for(const x of [0,W-18])ctx.fillRect(x,y,18,3)
+    ctx.restore();return
+   }
+   if(!$('lineVisible').checked)return
    ctx.save();ctx.fillStyle='#ffcb56';ctx.fillRect(0,H*Number($('gateLine').value)/100,W,3);ctx.restore()
   }
   const now=performance.now()
@@ -589,9 +622,14 @@ const sceneVision=(()=>{
     follow(a,motion(layer.ref,current,a.region,a))
    }
   }
+  function paint(a){
+   const band=layer.band
+   if(!band){ctx.drawImage(a.patch,dx/4,dy/4,sw/4,sh/4,(a.mx||0)*W,(a.my||0)*H,W,H);return}
+   ctx.drawImage(a.patch,dx/4,(dy+band.top*sh)/4,sw/4,band.height*sh/4,(a.mx||0)*W,(band.top+(a.my||0))*H,W,band.height*H)
+  }
   if(view==='binary'||view==='isolate'){
    for(const a of items)if(!a.gone&&[2,3,5,7].includes(a.k)){
-    ctx.drawImage(a.patch,dx/4,dy/4,sw/4,sh/4,(a.mx||0)*W,(a.my||0)*H,W,H)
+    paint(a)
    }
    ctx.globalCompositeOperation='source-in'
    if(view==='isolate')ctx.drawImage(window.clipActive?layer.source:video,0,0,W,H)
@@ -602,7 +640,7 @@ const sceneVision=(()=>{
   }
   ctx.globalAlpha=.56
   if(mask&&view!=='boxes')for(const a of items){
-   if(!a.gone)ctx.drawImage(a.patch,dx/4,dy/4,sw/4,sh/4,(a.mx||0)*W,(a.my||0)*H,W,H)
+   if(!a.gone)paint(a)
   }
   ctx.restore();line()
   ctx.save();ctx.font='bold '+Math.max(15,Math.round(W/32))+'px sans-serif';ctx.lineWidth=2
@@ -701,7 +739,7 @@ const sceneVision=(()=>{
   const boxes=personBoxes(out.output0.data,21*n/1024,dx,dy,sw,sh)
   return confirmHuman(matchHuman(core,boxes),t)
  }
- return {cameraState,checkBackground,verifyHuman,resetHuman,torso,matchHuman,personBoxes,confirmHuman,humanStatus:()=>humanNote,draw,reset,decode,run,motion,reliable,follow,expired,resolution,sceneChanged,shape,frameKey,detectorRate}
+ return {roadBand,remapRoad,cameraState,checkBackground,verifyHuman,resetHuman,torso,matchHuman,personBoxes,confirmHuman,humanStatus:()=>humanNote,draw,reset,decode,run,motion,reliable,follow,expired,resolution,sceneChanged,shape,frameKey,detectorRate}
 })()
 
 // The pinned Holistic 0.5.1675471629 bundle maps world_landmarks to "za".
@@ -1147,11 +1185,11 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.4.6':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.4.7':defaultTitle
  $('introText').textContent=active?'Для парковки и дальних машин выбери «Дальний план». Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
  if(active&&factoryMode){
-  $('introTitle').textContent='Склад · 0.4.6'
+  $('introTitle').textContent='Склад · 0.4.7'
   $('introText').textContent='Наведи камеру на коробки или технику. Первая загрузка модели около 12 МБ.'
   $('start').textContent='Включить камеру склада'
   $('carsHUD').textContent='Склад · камера или видеофайл'
@@ -1173,8 +1211,9 @@ $('cars').onclick=()=>selectCars(false)
 $('warehouse').onclick=()=>selectCars(true)
 if(window.location?.hash==='#warehouse')selectCars(true)
 if(window.location?.hash==='#cars')selectCars()
+if(window.location?.hash==='#drive'){$('detectSize').value='drive';selectCars()}
 if(window.location?.hash==='#parking'){$('detectSize').value='640';selectCars()}
-window.addEventListener('hashchange',()=>{if(window.location?.hash==='#parking'&&!window.clipActive){$('detectSize').value='640';selectCars();return}if(['#cars','#warehouse'].includes(window.location?.hash))selectCars(window.location.hash==='#warehouse')})
+window.addEventListener('hashchange',()=>{if(window.location?.hash==='#drive'&&!window.clipActive){$('detectSize').value='drive';selectCars();return}if(window.location?.hash==='#parking'&&!window.clipActive){$('detectSize').value='640';selectCars();return}if(['#cars','#warehouse'].includes(window.location?.hash))selectCars(window.location.hash==='#warehouse')})
 
 $('carView').onchange=$('lineVisible').onchange=()=>{
  if(mode==='objects'&&window.clipActive&&running)draw({})
