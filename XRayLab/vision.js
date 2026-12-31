@@ -131,7 +131,12 @@ const traffic=(()=>{
  }
  return {plate:id=>states.get(id)?.plate,detach(){generation++;states.clear();$("gateNow").textContent="Транспорт в кадре · —"},observe,normalize,reset,vote,summary,update,show}
 })()
+let factoryMode=false
+const factoryNames=['Штрихкод','Авто','Коробка','Огонь','Погрузчик','Контейнер','Перчатки','Каска','Лестница','Номер','Человек','QR-код','Знак','Жилет','Дым','Конус','Светофор','Грузовик','Фургон','Паллета']
 const sceneVision=(()=>{
+ const depotURL='https://huggingface.co/MTerryJack/Element-Detect-WarehouseLogistics/resolve/4b37c4f133cc0b5e13007d272fcfd209700d6615/weights.onnx'
+ const depotHash='f695550212d2dd2059928f543f3550690527bc0ed7071dca040e5f12c849e432'
+ const cache=new Map()
  const cdn='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/'
  const url='https://huggingface.co/mantaur/yolo11n-seg/resolve/main/yolo11n-seg.onnx'
  const labels='Человек Велосипед Авто Мотоцикл Самолёт Автобус Поезд Грузовик Лодка Светофор Гидрант Стоп Паркомат Скамья Птица Кот Собака Лошадь Овца Корова Слон Медведь Зебра Жираф Рюкзак Зонт Сумка Галстук Чемодан Фрисби Лыжи Сноуборд Мяч Змей Бита Перчатка Скейт Сёрф Ракетка Бутылка Бокал Чашка Вилка Нож Ложка Миска Банан Яблоко Сэндвич Апельсин Брокколи Морковь Хот-дог Пицца Пончик Торт Стул Диван Растение Кровать Стол Унитаз Телевизор Ноутбук Мышь Пульт Клавиатура Телефон Микроволновка Духовка Тостер Раковина Холодильник Книга Часы Ваза Ножницы Медведь-игрушка Фен Щётка'.split(' ')
@@ -164,8 +169,9 @@ const sceneVision=(()=>{
   if(frameCallback!==null)video.cancelVideoFrameCallback?.(frameCallback)
   frameCallback=null;frameSerial=0;frameTime=null
   samples=0;lateFrames=0;completionTimes.length=0;lastFrame=-1;$('inference').textContent='Жду первый кадр';traffic.detach();epoch++;tracks=[];serial=0;last=-Infinity;layer=null;failed=false}
- let weights,modelWidth,modelHeight,requestedShape
+ let modelWidth,modelHeight,requestedShape
  function resolution(file){
+  if(factoryMode)return 640
   const choice=$('detectSize').value
   return choice==='640'||(choice!=='320'&&file)?640:320
  }
@@ -175,21 +181,23 @@ const sceneVision=(()=>{
   const pad=!balanced&&short<=192?192:short<=256?256:size
   return w<h?[pad,size]:[size,pad]
  }
- async function init(size,width=size,height=size){
+ async function init(size,width=size,height=size,depot=false){
   if(!window.ort)await new Promise((ok,bad)=>{
    const s=document.createElement('script');s.src=cdn+'ort.wasm.min.js';s.onload=ok;s.onerror=bad;document.head.appendChild(s)
   })
   ort.env.wasm.numThreads=1;
   ort.env.wasm.proxy=typeof Worker!=='undefined';
   ort.env.wasm.wasmPaths=cdn
+  const source=depot?depotURL:url
+  let weights=cache.get(source)
   if(!weights){
-    const response=await fetch(url)
+    const response=await fetch(source)
     if(!response.ok)throw Error('weights')
     const bytes=await response.arrayBuffer()
     if(mode==='objects')$('carsHUD').textContent='Веса получены · запускаю YOLO…'
     const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('')
-    if(digest!=='2a35e71f92bd9a5005b70581f841a3db84807bd0c9e6e8c66304483ba3a6cf5f')throw Error('version')
-    weights=new Uint8Array(bytes)
+    if(digest!==(depot?depotHash:'2a35e71f92bd9a5005b70581f841a3db84807bd0c9e6e8c66304483ba3a6cf5f'))throw Error('version')
+    weights=new Uint8Array(bytes);cache.set(source,weights)
   }
   async function create(n){
    const data=()=>n===640?weights.slice():resizeYolo(weights,width,height)
@@ -284,12 +292,13 @@ const sceneVision=(()=>{
   a.mx=(a.mx||0)*(1-alpha)+x*alpha
   a.my=(a.my||0)*(1-alpha)+y*alpha
  }
- function decode(data,count=8400){
+ function decode(data,count=8400,depot=false){
   const candidates=[],found=[]
   for(let i=0;i<count;i++){
    let score=.36,k=-1
-   for(let j=0;j<80;j++){const v=data[(4+j)*count+i];if(v>score){score=v;k=j}}
+   for(let j=0;j<(depot?20:80);j++){const v=data[(4+j)*count+i];if(v>score){score=v;k=j}}
    if(k<0)continue
+   if(depot)k+=80
    const x=data[i],y=data[i+count],w=data[i+2*count]/2,h=data[i+3*count]/2
    if(w>0&&h>0)candidates.push({i,k,score,x:x-w,y:y-h,r:x+w,b:y+h})
   }
@@ -329,6 +338,10 @@ const sceneVision=(()=>{
   return found
  }
  function reliable(a){
+  if(a.k>=80){
+   if(a.k===90)return a.confirmed?a.score>=.68:a.hits>=2&&a.score>=.77
+   return a.score>=(a.confirmed ? .50:a.hits>=2 ? .60:.86)
+  }
   if(a.k===0||a.k===4)return a.confirmed?a.score>=.76:a.strong>=3
   // Avoid one-frame guesses on clutter, especially cupboards mistaken for fridges.
   if([2,3,5,7].includes(a.k))return a.score>=(a.confirmed||a.hits>=2 ? .45 : .52)
@@ -337,7 +350,7 @@ const sceneVision=(()=>{
  }
  function surface(width,height=width){const c=document.createElement('canvas');c.width=width;c.height=height;return c}
  let inputSurface
- async function infer(source,w,h){
+ async function infer(source,w,h,depot=false){
   const width=modelWidth,height=modelHeight,mw=width/4,mh=height/4,count=21*(width/32)*(height/32),area=mw*mh
   if(inputSurface?.width!==width||inputSurface?.height!==height)inputSurface=surface(width,height)
   const input=inputSurface,c=input.getContext('2d',{willReadFrequently:true}),scale=Math.min(width/w,height/h),sw=w*scale,sh=h*scale
@@ -346,6 +359,14 @@ const sceneVision=(()=>{
   const rgba=c.getImageData(0,0,width,height).data,n=width*height,t=new Float32Array(3*n)
   for(let i=0;i<n;i++)for(let j=0;j<3;j++)t[j*n+i]=rgba[i*4+j]/255
   const out=await model.run({images:new ort.Tensor('float32',t,[1,3,height,width])})
+  if(depot){
+   if(out.output0.data.length!==24*count)throw Error('Неверная модель склада')
+   return ()=>{
+    const items=decode(out.output0.data,count,true).filter(reliable)
+    for(const a of items)a.color=['#75ffda','#ffd379','#92caff'][a.id%3]
+    return {items,dx,dy,sw,sh}
+   }
+  }
   const data=out.output0.data,proto=out.output1.data
   if(data.length!==116*count||proto.length!==32*area)throw Error('Размер выхода модели')
   return ()=> {
@@ -411,9 +432,9 @@ const sceneVision=(()=>{
   let finish
   pending=new Promise(resolve=>{finish=resolve})
   try{
-   const requested=resolution(file)
+   const depot=factoryMode,requested=resolution(file)
    const dims=shape(requested,video.videoWidth,video.videoHeight,!file&&$('detectSize').value==='auto')
-   const key=dims.join('x')
+   const key=(depot?'warehouse':'road')+dims.join('x')
    if(model&&requestedShape!==key){
     layer=null;tracks=[];traffic.detach()
     const old=model;model=null
@@ -422,13 +443,13 @@ const sceneVision=(()=>{
    }
    if(!model){
     requestedShape=key
-    $('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Загружаю детектор машин…'
+    $('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent=depot?'Загружаю модель склада…':'Загружаю детектор машин…'
     try{
-     const loaded=await timeout(init(requested,...dims),45000,'YOLO')
+     const loaded=await timeout(init(requested,...dims,depot),45000,'YOLO')
      if(id!==epoch){await loaded.session.release?.();return}
      model=loaded.session;modelWidth=loaded.width;modelHeight=loaded.height
     }
-    catch{if(id!==epoch)return;model=await timeout(backup(),45000,'Резервная модель не загрузилась')}
+    catch(error){if(id!==epoch)return;if(depot)throw error;model=await timeout(backup(),45000,'Резервная модель не загрузилась')}
    }
    if(id!==epoch)return
    const began=performance.now()
@@ -441,9 +462,9 @@ const sceneVision=(()=>{
    frame.getContext('2d').drawImage(video,0,0)
    const ref=gray(frame)
    let result
-   try{result=model.detect?await fallbackFrame(frame):await infer(frame,frame.width,frame.height)}
+   try{result=model.detect?await fallbackFrame(frame):await infer(frame,frame.width,frame.height,depot)}
    catch(error){
-    if(model.detect||id!==epoch)throw error
+    if(depot||model.detect||id!==epoch)throw error
     model=await timeout(backup(),45000,'Резервная модель не загрузилась')
     result=await fallbackFrame(frame)
    }
@@ -463,18 +484,18 @@ const sceneVision=(()=>{
    $('inference').textContent='Обработано '+samples+' · '+rate+Math.round(stamp-began)+' мс'
    $('inference').style.color='#64efbf'
    $('carView').disabled=!layer.mask
-   const task=traffic.update(layer,frame,file?video.currentTime:now/1000,file)
+   const task=!depot&&traffic.update(layer,frame,file?video.currentTime:now/1000,file)
    if(file)await task
    if(id!==epoch)return
-   $('carsHUD').textContent=$('status').textContent=(model.detect?'Резерв · только рамки · ':'YOLO '+modelWidth+'×'+modelHeight+' · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
+   $('carsHUD').textContent=$('status').textContent=depot?'Склад · в кадре '+layer.items.length+' · '+[...new Set(layer.items.map(a=>factoryNames[a.k-80]))].join(', '):(model.detect?'Резерв · только рамки · ':'YOLO '+modelWidth+'×'+modelHeight+' · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
    $('sceneInfo').textContent='В кадре · '+layer.items.length+'   /   '+Math.round(stamp-last)+' мс'
-  }catch(e){if(id===epoch){failed=true;model=null;$('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error("Не удалось запустить детектор транспорта. Проверь интернет.")}}
+  }catch(e){if(id===epoch){failed=true;model=null;$('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error(factoryMode?'Не удалось запустить модель склада. Проверь интернет.':'Не удалось запустить детектор транспорта. Проверь интернет.')}}
   finally{busy=false;finish()}
  }
  function draw(){
   if(demo){$('sceneInfo').textContent='Включи камеру для поиска объектов';return}
   function line(){
-   if(!$('lineVisible').checked)return
+   if(factoryMode||!$('lineVisible').checked)return
    ctx.save();ctx.fillStyle='#ffcb56';ctx.fillRect(0,H*Number($('gateLine').value)/100,W,3);ctx.restore()
   }
   const now=performance.now()
@@ -484,7 +505,7 @@ const sceneVision=(()=>{
   if(stale&&!failed){
    const note=frameTime!=null&&now-frameTime>1500?'Камера перестала передавать кадры':
     lateFrames<2?'Жду свежий кадр':
-    !model?.detect&&$('detectSize').value!=='320'?'Анализ отстаёт · выбери «Быстрее»':
+    !factoryMode&&!model?.detect&&$('detectSize').value!=='320'?'Анализ отстаёт · выбери «Быстрее»':
     'Анализ отстаёт · устаревшие маски скрыты'
    if($('carsHUD').textContent!==note)$('carsHUD').textContent=note
   }
@@ -528,7 +549,7 @@ const sceneVision=(()=>{
    if(a.gone)continue
    const x=(m?1-(a.r-dx)/sw:(a.x-dx)/sw)*W+(m?-1:1)*(a.mx||0)*W,y=(a.y-dy)*H/sh+(a.my||0)*H
    ctx.strokeStyle=a.color;ctx.strokeRect(x,y,(a.r-a.x)*W/sw,(a.b-a.y)*H/sh)
-   const title=(traffic.plate(a.id)||labels[a.k])+' #'+a.id+' '+Math.round(a.score*100)+'%',width=ctx.measureText(title).width+10
+   const title=(a.k>=80?factoryNames[a.k-80]:traffic.plate(a.id)||labels[a.k])+' #'+a.id+' '+Math.round(a.score*100)+'%',width=ctx.measureText(title).width+10
    const tx=Math.max(0,Math.min(W-width,x));let ty=Math.max(tag,y)
    const overlaps=()=>placed.some(([l,r,b])=>tx<r&&tx+width>l&&Math.abs(ty-b)<tag+1)
    while(ty>=2*tag+1&&overlaps())ty-=tag+2
@@ -892,7 +913,7 @@ $('analyzeClip').onclick=async()=>{
   video.classList.add('live');$('camera').textContent='Закрыть видео'
   if(mode==='objects'){
    traffic.reset()
-   info.textContent='Загрузка детектора транспорта…'
+   info.textContent=factoryMode?'Загрузка модели склада…':'Загрузка детектора транспорта…'
    button.textContent='Загружаю модель…'
    const frames=Math.ceil(video.duration*6)
    for(let i=0;i<frames;i++){
@@ -904,9 +925,9 @@ $('analyzeClip').onclick=async()=>{
     draw({})
     bar.value=Math.floor(100*(i+1)/frames)
     button.textContent='Разбор · '+bar.value+'%'
-    info.textContent='Кадр '+(i+1)+' из '+frames+' · '+traffic.summary()
+    info.textContent='Кадр '+(i+1)+' из '+frames+(factoryMode?' · Склад':' · '+traffic.summary())
    }
-   info.textContent=$('status').textContent='Готово · '+traffic.summary()
+   info.textContent=$('status').textContent=factoryMode?'Готово · склад · обработано кадров '+frames:'Готово · '+traffic.summary()
    return
   }
   $('status').textContent=info.textContent='Загрузка модели позы…'
@@ -961,16 +982,27 @@ $('analyzeClip').onclick=async()=>{
 const defaultTitle=$('introTitle').textContent,defaultText=$('introText').textContent
 window.updateCarsUI=()=>{
  const active=mode==='objects'
- $('cars').textContent=active?'Машины · перезапустить детектор':'Машины · включить распознавание'
+ $('warehouseNote').hidden=!(active&&factoryMode)
+ $('roadControls').hidden=factoryMode
+ $('gate').hidden=!active||factoryMode
+ $('warehouse').textContent=active&&factoryMode?'Склад · перезапустить':'Склад · коробки, погрузчики, СИЗ'
+ $('cars').textContent=active&&!factoryMode?'Машины · перезапустить детектор':'Машины · включить распознавание'
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.3.7':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.4.0':defaultTitle
  $('introText').textContent=active?'Рамки показывают машины. Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
+ if(active&&factoryMode){
+  $('introTitle').textContent='Склад · 0.4.0'
+  $('introText').textContent='Наведи камеру на коробки или технику. Первая загрузка модели около 12 МБ.'
+  $('start').textContent='Включить камеру склада'
+  $('carsHUD').textContent='Склад · камера или видеофайл'
+ }
 }
-function selectCars(){
+function selectCars(depot=false){
  if(window.clipActive){$('carsHUD').hidden=false;$('carsHUD').textContent='Сначала закрой видео';return}
+ factoryMode=depot===true
  if(!running){facing='environment';$('mirror').checked=false}
  setMode('objects')
 }
@@ -980,9 +1012,11 @@ $('detectSize').onchange=()=>{
   $('carsHUD').textContent=running?'Переключаю детализацию…':'Настройки применены'
  }
 }
-$('cars').onclick=selectCars
+$('cars').onclick=()=>selectCars(false)
+$('warehouse').onclick=()=>selectCars(true)
+if(window.location?.hash==='#warehouse')selectCars(true)
 if(window.location?.hash==='#cars')selectCars()
-window.addEventListener('hashchange',()=>{if(window.location?.hash==='#cars')selectCars()})
+window.addEventListener('hashchange',()=>{if(['#cars','#warehouse'].includes(window.location?.hash))selectCars(window.location.hash==='#warehouse')})
 
 $('carView').onchange=$('lineVisible').onchange=()=>{
  if(mode==='objects'&&window.clipActive&&running)draw({})

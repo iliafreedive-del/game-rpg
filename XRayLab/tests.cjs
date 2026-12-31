@@ -576,3 +576,19 @@ test('a single plane guess at a traffic light cannot create a label',()=>{
  assert.equal(aircraft(.90),true)
  assert.equal(aircraft(.78),true)
 })
+test('warehouse is independent from traffic and rejects a single person guess',()=>{
+ const h=visionHarness()
+ h.elements.warehouse.onclick()
+ assert.equal(h.evalIn('factoryMode'),true)
+ assert.equal(h.elements.gate.hidden,true)
+ const {decode}=h.evalIn('sceneVision')
+ const a=new Float32Array(24)
+ a.set([200,200,90,90]);a[14]=.93
+ assert.equal(decode(a,1,true)[0].confirmed,false)
+ assert.equal(decode(a,1,true)[0].confirmed,true)
+ a[14]=0;a[8]=.94
+ assert.equal(decode(a,1,true)[0].k,84)
+ h.elements.cars.onclick()
+ assert.equal(h.evalIn('factoryMode'),false)
+ assert.equal(h.elements.roadControls.hidden,false)
+})
