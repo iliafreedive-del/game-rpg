@@ -18,10 +18,11 @@ const traffic=(()=>{
   $('gateCSV').disabled=!events.length
  }
  function reset(){generation++;states.clear();events=[];err=false;show();$('gateStatus').textContent=''}
- function observe(a,y,t,time){
+ function observe(a,y,t,time,paused=false){
   let s=states.get(a.id)
   if(!s||t-s.t>2){s={votes:new Map(),plate:'',rows:[]};states.set(a.id,s)}
   s.t=t
+  if(paused){s.side=0;return s}
   const offset=y-(Number($('gateLine').value)||50)/100
   const side=Math.abs(offset)<.025?0:Math.sign(offset)
   if(side&&s.side&&side!==s.side){
@@ -101,6 +102,7 @@ const traffic=(()=>{
  }
  function update(layer,source,t,file){
   const {items,dx,dy,sw,sh}=layer
+  if(layer.paused)for(const state of states.values())state.side=0
 
   for(const [id,s] of states)if(t-s.t>2)states.delete(id)
   const cars=[]
@@ -108,7 +110,7 @@ const traffic=(()=>{
   for(const a of items){
    if(!types[a.k])continue
    const y=((a.y+a.b)/2-dy)/sh
-   const s=observe(a,y,t,file?t.toFixed(2)+' с':new Date().toLocaleString('ru-RU'))
+   const s=observe(a,y,t,file?t.toFixed(2)+' с':new Date().toLocaleString('ru-RU'),layer.paused)
    const width=(a.r-a.x)/sw*source.width,height=(a.b-a.y)/sh*source.height
    if(width>=140&&height>=60&&!s.plate&&t-(s.last??-10)>.22)cars.push({a,s,width,height})
   }
@@ -166,6 +168,7 @@ const sceneVision=(()=>{
   return frameTime===null?video.currentTime:'frame-'+frameSerial
  }
  function reset(){
+  anchor=null;settledAt=null
   if(frameCallback!==null)video.cancelVideoFrameCallback?.(frameCallback)
   frameCallback=null;frameSerial=0;frameTime=null
   samples=0;lateFrames=0;completionTimes.length=0;lastFrame=-1;$('inference').textContent='Жду первый кадр';traffic.detach();epoch++;tracks=[];serial=0;last=-Infinity;layer=null;failed=false}
@@ -251,6 +254,38 @@ const sceneVision=(()=>{
   }
   const old=edges(previous)
   return old>150&&edges(current)<old*.25
+ }
+ // Compare textured blocks with a fixed keyframe, so slow pans accumulate.
+ // Local changes such as a vehicle crossing the line can occupy a minority.
+ function cameraState(ref,cur){
+  if(!ref||!cur)return 'unknown'
+  let usable=0,stable=0,quadrants=0
+  for(let y=8;y<128;y+=16)for(let x=8;x<128;x+=16){
+   let edges=0,same=0
+   for(let j=-6;j<=6;j+=2)for(let i=-6;i<=6;i+=2){
+    const p=(y+j)*128+x+i
+    const a=ref[p+1]-ref[p-1],b=ref[p+128]-ref[p-128]
+    if(Math.abs(a)+Math.abs(b)<23)continue
+    edges++
+    const u=cur[p+1]-cur[p-1],v=cur[p+128]-cur[p-128]
+    if(Math.abs(a-u)+Math.abs(b-v)<12+.42*(Math.abs(a)+Math.abs(b)))same++
+   }
+   if(edges<5)continue
+   usable++
+   if(same>=edges*.55){stable++;quadrants|=1<<((x>=64?1:0)+(y>=64?2:0))}
+  }
+  if(usable<7)return 'unknown'
+  if(stable>=usable*.58&&quadrants.toString(2).split('1').length>=4)return 'fixed'
+  return stable<usable*.34?'shift':'unknown'
+ }
+ let anchor=null,settledAt=null
+ function checkBackground(ref,t,cut){
+  const state=cut?'shift':cameraState(anchor,ref)
+  if(state!=='fixed'||settledAt===null||t<settledAt){
+   anchor=ref;settledAt=t
+   return state==='shift'?'Фон сместился': 'Проверяю фон'
+  }
+  return t-settledAt<.45?'Стабилизация':''
  }
  // Match patches against the original detection to limit drift.
  function motion(ref,current,a,track={}){
@@ -487,8 +522,13 @@ const sceneVision=(()=>{
    if(frame.width!==video.videoWidth||frame.height!==video.videoHeight){
     layer=null;tracks=[];return
    }
-   if(sceneChanged(layer?.ref,ref))tracks=[]
+   const cut=sceneChanged(layer?.ref,ref)
+   const seconds=file?video.currentTime:now/1000
+   const pause=depot?'':checkBackground(ref,seconds,cut)
+   if(cut){tracks=[];traffic.detach()}
    layer=result();stamp=performance.now()
+   layer.paused=!!pause
+   if(!depot)$('cameraState').textContent=pause?pause+' · подсчёт на паузе':'Фон стабилен · считаю проезды'
    layer.ref=ref;layer.started=began;layer.width=frame.width;layer.height=frame.height
    for(const a of layer.items){
     a.region={x:Math.round((a.x-layer.dx)*128/layer.sw),r:Math.round((a.r-layer.dx)*128/layer.sw),y:Math.round((a.y-layer.dy)*128/layer.sh),b:Math.round((a.b-layer.dy)*128/layer.sh)}
@@ -502,7 +542,7 @@ const sceneVision=(()=>{
    const task=!depot&&traffic.update({...layer,items:layer.items.filter(a=>!a.tentative)},frame,file?video.currentTime:now/1000,file)
    if(file)await task
    if(id!==epoch)return
-   $('carsHUD').textContent=$('status').textContent=depot?'Склад · в кадре '+layer.items.length+' · '+[...new Set(layer.items.map(a=>factoryNames[a.k-80]))].join(', '):(model.detect?'Резерв · только рамки · ':'YOLO '+modelWidth+'×'+modelHeight+' · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+traffic.summary()
+   $('carsHUD').textContent=$('status').textContent=depot?'Склад · в кадре '+layer.items.length+' · '+[...new Set(layer.items.map(a=>factoryNames[a.k-80]))].join(', '):(model.detect?'Резерв · только рамки · ':'YOLO '+modelWidth+'×'+modelHeight+' · ')+'Транспорт в кадре · '+layer.items.filter(a=>[2,3,5,7].includes(a.k)).length+' · '+(pause?'Счёт на паузе':traffic.summary())
    $('sceneInfo').textContent='В кадре · '+layer.items.length+'   /   '+Math.round(stamp-last)+' мс'
   }catch(e){if(id===epoch){failed=true;model=null;$('carsHUD').textContent=$('status').textContent=$('sceneInfo').textContent='Сбой детектора · '+String(e.message||'ошибка загрузки').slice(0,110)+' · Выбери режим повторно.';console.warn(e);if(file)throw Error(factoryMode?'Не удалось запустить модель склада. Проверь интернет.':'Не удалось запустить детектор транспорта. Проверь интернет.')}}
   finally{busy=false;finish()}
@@ -622,9 +662,10 @@ const sceneVision=(()=>{
   const core=torso(p),generation=humanGeneration
   if(!core){confirmHuman(null,t);return false}
   const w=source.videoWidth||source.width,h=source.videoHeight||source.height
-  const [width,height]=shape(320,w,h,true),key=width+'x'+height
-  const input=surface(width,height),g=input.getContext('2d')
-  const scale=Math.min(width/w,height/h),sw=w*scale,sh=h*scale,dx=(width-sw)/2,dy=(height-sh)/2
+  let [width,height]=shape(320,w,h,true)
+  const key=width+'x'+height
+  let input=surface(width,height),g=input.getContext('2d')
+  let scale=Math.min(width/w,height/h),sw=w*scale,sh=h*scale,dx=(width-sw)/2,dy=(height-sh)/2
   g.fillStyle='#727272';g.fillRect(0,0,width,height);g.drawImage(source,dx,dy,sw,sh)
   if(!humanNet||humanNet.key!==key){
    humanNote='Загрузка проверки человека…'
@@ -636,7 +677,15 @@ const sceneVision=(()=>{
   }
   const net=await humanNet.promise
   if(generation!==humanGeneration)return false
-  if(net.width!==width||net.height!==height)throw Error('Проверка человека не запустилась')
+  if(net.width!==width||net.height!==height){
+   // Compact session creation fell back to square input. Preserve the same frame.
+   const saved=input,oldX=dx,oldY=dy,oldW=sw,oldH=sh
+   width=net.width;height=net.height
+   scale=Math.min(width/w,height/h);sw=w*scale;sh=h*scale;dx=(width-sw)/2;dy=(height-sh)/2
+   input=surface(width,height);g=input.getContext('2d')
+   g.fillStyle='#727272';g.fillRect(0,0,width,height)
+   g.drawImage(saved,oldX,oldY,oldW,oldH,dx,dy,sw,sh)
+  }
   const rgba=g.getImageData(0,0,width,height).data,n=width*height,tensor=new Float32Array(3*n)
   for(let i=0;i<n;i++)for(let j=0;j<3;j++)tensor[i+j*n]=rgba[4*i+j]/255
   const out=await timeout(net.session.run({images:new ort.Tensor('float32',tensor,[1,3,height,width])}),12000,'Проверка человека не ответила')
@@ -644,7 +693,7 @@ const sceneVision=(()=>{
   const boxes=personBoxes(out.output0.data,21*n/1024,dx,dy,sw,sh)
   return confirmHuman(matchHuman(core,boxes),t)
  }
- return {verifyHuman,resetHuman,torso,matchHuman,personBoxes,confirmHuman,humanStatus:()=>humanNote,draw,reset,decode,run,motion,reliable,follow,expired,resolution,sceneChanged,shape,frameKey,detectorRate}
+ return {cameraState,checkBackground,verifyHuman,resetHuman,torso,matchHuman,personBoxes,confirmHuman,humanStatus:()=>humanNote,draw,reset,decode,run,motion,reliable,follow,expired,resolution,sceneChanged,shape,frameKey,detectorRate}
 })()
 
 // The pinned Holistic 0.5.1675471629 bundle maps world_landmarks to "za".
@@ -1088,11 +1137,11 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.4.4':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.4.5':defaultTitle
  $('introText').textContent=active?'Для парковки и дальних машин выбери «Дальний план». Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
  if(active&&factoryMode){
-  $('introTitle').textContent='Склад · 0.4.4'
+  $('introTitle').textContent='Склад · 0.4.5'
   $('introText').textContent='Наведи камеру на коробки или технику. Первая загрузка модели около 12 МБ.'
   $('start').textContent='Включить камеру склада'
   $('carsHUD').textContent='Склад · камера или видеофайл'

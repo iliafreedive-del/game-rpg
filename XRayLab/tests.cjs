@@ -675,3 +675,57 @@ test('angle change requires comparable measurements',()=>{
  assert.equal(f([a,{t:300,angles:[115,80]}]),'Углы меняются')
  assert.equal(f([a,{t:300,angles:[115,null]}]),'')
 })
+test('a moving camera or missing texture pauses crossing counts, a passing car does not',()=>{
+ const {cameraState}=visionHarness().evalIn('sceneVision')
+ const im=Uint8Array.from({length:16384},(_,i)=>(i*31+Math.floor(i/128)*13)%220)
+ assert.equal(cameraState(im,im),'fixed')
+ const local=im.slice()
+ for(let y=44;y<82;y++)local.fill(0,y*128+48,y*128+80)
+ assert.equal(cameraState(im,local),'fixed')
+ assert.notEqual(cameraState(im,im.slice().reverse()),'fixed')
+ assert.equal(cameraState(new Uint8Array(16384),new Uint8Array(16384)),'unknown')
+})
+test('camera movement breaks a crossing sequence without deleting earlier counts',()=>{
+ const h=visionHarness(),t=h.evalIn('traffic')
+ for(const [i,y] of [.3,.7,.3,.7,.3].entries()){
+  t.update({items:[{id:7,k:2,x:0,r:40,y:100*y-5,b:100*y+5}],dx:0,dy:0,sw:100,sh:100,paused:i===2},{width:100,height:100},i/4,true)
+ }
+ assert.match(t.summary(),/Проездов 2 · вниз 1 · вверх 1/)
+})
+test('paused traffic retains plate votes but discards the old line side',()=>{
+ const t=visionHarness().evalIn('traffic'),a={id:9,k:2}
+ const s=t.observe(a,.2,0,'0')
+ t.vote(s,'А123ВС124')
+ t.vote(t.observe(a,.8,.2,'1',true),'А123ВС124')
+ assert.equal(t.plate(9),'А123ВС124')
+ t.observe(a,.8,.4,'2')
+ assert.match(t.summary(),/Проездов 0/)
+})
+test('fixed camera resumes after settling and resets on a cut',()=>{
+ const v=visionHarness().evalIn('sceneVision')
+ const im=Uint8Array.from({length:16384},(_,i)=>(i*31)%220)
+ assert.ok(v.checkBackground(im,0,false))
+ assert.ok(v.checkBackground(im,.2,false))
+ assert.equal(v.checkBackground(im,.5,false),'')
+ assert.ok(v.checkBackground(im,.6,true))
+ assert.ok(v.checkBackground(im,.7,false))
+})
+test('person verification remaps the captured frame if compact inference falls back to 640',async()=>{
+ const h=harness()
+ const code=fs.readFileSync(path.join(__dirname,'vision.js'),'utf8')
+ h.evalIn(code.replace('promise:timeout(init(320,width,height),45000,', 'promise:timeout(mockSession,'))
+ const result=await h.evalIn(`(async()=>{
+  const sizes=[]
+  globalThis.ort={Tensor:class {constructor(type,t,dims){sizes.push(dims.join('x'))}}}
+  document.createElement=()=>({getContext:()=>({fillRect(){},drawImage(){},getImageData(){return {data:new Uint8Array(640*640*4)}}})})
+  const n=8400,data=new Float32Array(84*n)
+  data[0]=data[n]=320;data[2*n]=240;data[3*n]=500;data[4*n]=.9
+  globalThis.mockSession=Promise.resolve({width:640,height:640,session:{run:async()=>({output0:{data}})}})
+  const p=Array.from({length:33},()=>({x:.5,y:.5,visibility:1}))
+  p[11].x=.3;p[12].x=.7
+  const src={width:720,height:1280}
+  const a=await sceneVision.verifyHuman(p,src,100),b=await sceneVision.verifyHuman(p,src,200)
+  return [a,b,...sizes].join(',')
+ })()`)
+ assert.equal(result,'false,true,1x3x640x640,1x3x640x640')
+})
