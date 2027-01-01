@@ -7,6 +7,19 @@ from unittest.mock import patch
 from laptop import Schedule, archive, np,cv2
 
 class LaptopTests(unittest.TestCase):
+    def test_static_and_removed(self):
+        from laptop import visible,thumbnail
+        im=np.zeros((480,640,3),np.uint8)
+        ref=thumbnail(im)
+        rows=[dict(xyxy=(0,0,80,60)),dict(xyxy=(320,240,400,300))]
+        self.assertEqual(visible(im,.89,.1,rows,ref),rows)
+        self.assertEqual(visible(im,1.4,.8,rows,ref),rows)
+        self.assertFalse(visible(im,3,.8,rows,ref))
+        im[:60,:80]=255
+        self.assertEqual(visible(im,.1,.1,rows,ref),rows[1:])
+        im[:]=255
+        self.assertFalse(visible(im,.1,.1,rows,ref))
+
     def test_idle_heartbeat_and_motion(self):
         im=np.zeros((80,80,3),np.uint8)
         sched=Schedule()

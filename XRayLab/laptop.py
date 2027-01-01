@@ -1,5 +1,7 @@
 """Local CPU detector and single-source desktop player. Python 3.10–3.13."""
 import argparse
+import json
+import platform
 import csv
 import hashlib
 import math
@@ -76,6 +78,45 @@ def paint(im,rows):
         cv2.putText(im,f"{row['label']} {row['score']:.0%}",(x,max(18,y-5)),0,.55,color,2)
 
 
+def diagnose(net):
+    rng=np.random.default_rng(42)
+    times=[]
+    for i in range(14):
+        frame=rng.integers(0,256,(480,640,3),dtype=np.uint8)
+        start=clock()
+        net.detect(frame)
+        if i>=2:times.append((clock()-start)*1000)
+    median,p95=np.percentile(times,[50,95])
+    return dict(cpu=platform.processor() or platform.machine(),cores=os.cpu_count(),
+                threads=cv2.getNumThreads(),samples=len(times),median_ms=round(float(median),2),
+                p95_ms=round(float(p95),2),estimated_fps=round(min(30,750/max(float(p95),1)),1))
+
+
+def benchmark(net):
+    report=diagnose(net)
+    dest=Path.home()/'.hedin'/'performance.json'
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    dest.write_text(json.dumps(report,indent=2),encoding='utf8')
+    return report
+
+
+def thumbnail(im):
+    return cv2.cvtColor(cv2.resize(im,(96,64),interpolation=cv2.INTER_AREA),cv2.COLOR_BGR2GRAY)
+
+
+def visible(im,age,cost,rows,ref):
+    if not rows or age>min(2.5,max(1.2,3*cost+.4)):return []
+    changed=cv2.absdiff(thumbnail(im),ref)>24
+    if changed.mean()>.35:return []
+    h,w=im.shape[:2]
+    kept=[]
+    for row in rows:
+        x,y,r,b=row['xyxy']
+        region=changed[max(0,int(y*64/h)):math.ceil(b*64/h),max(0,int(x*96/w)):math.ceil(r*96/w)]
+        if region.size and region.mean()<.42:kept.append(row)
+    return kept
+
+
 class Schedule:
     def __init__(self):
         self.cost=.05
@@ -83,7 +124,7 @@ class Schedule:
         self.previous=None
 
     def due(self,im,t):
-        thumb=cv2.cvtColor(cv2.resize(im,(96,64)),cv2.COLOR_BGR2GRAY)
+        thumb=thumbnail(im)
         moving=self.previous is None or (cv2.absdiff(thumb,self.previous)>20).mean()>.012
         interval=max(1/30,self.cost/.75,.0 if moving else .75)
         if t-self.last+1e-6<interval:return False
@@ -163,7 +204,7 @@ def analyze(net,stop,slot):
         elapsed=clock()-start
         sched.measured(elapsed)
         count+=1
-        slot['result']=(count,t,elapsed,rows,frame.shape)
+        slot['result']=(count,t,elapsed,rows,frame.shape,sched.previous)
 
 
 def desktop():
@@ -209,6 +250,9 @@ def desktop():
         def work():
             net=CPU()
             if slot['stop'].is_set():return
+            if kind=='diagnose':
+                slot['report']=benchmark(net)
+                return
             if kind=='file':
                 cap=open_source(src)
                 fps=cap.get(cv2.CAP_PROP_FPS)
@@ -233,7 +277,7 @@ def desktop():
             threading.Thread(target=lambda:guard(reader),daemon=True).start()
             analyze(net,slot['stop'],slot)
         threading.Thread(target=lambda:guard(work),daemon=True).start()
-    for title,key in [('Камера ноутбука','cam'),('Регистратор','rtsp'),('Видео','file'),('Стоп','stop')]:
+    for title,key in [('Камера ноутбука','cam'),('Регистратор','rtsp'),('Видео','file'),('Проверить скорость','diagnose'),('Стоп','stop')]:
         tk.Button(bar,text=title,command=halt if key=='stop' else lambda k=key:start(k),padx=10,pady=6).pack(side='left',padx=3)
     def tick():
         root.after(34,tick)
@@ -242,6 +286,11 @@ def desktop():
         if 'error' in s:
             halt()
             msg.set(s['error'])
+            return
+        if 'report' in s:
+            r=s['report']
+            halt()
+            msg.set(f"Тест модели · медиана {r['median_ms']} мс · p95 {r['p95_ms']} мс · ориентир {r['estimated_fps']} кадр/с без камеры")
             return
         frame=s.get('frame')
         if frame is None:
@@ -253,14 +302,14 @@ def desktop():
             panel.configure(image='')
             msg.set('Жду свежий кадр')
             return
-        count,at,cost,rows,shape=s.get('result',(0,-math.inf,0,[],None))
-        fresh=now-at<min(.65,max(.25,cost*2+.1)) and shape==im.shape
-        key=(seq,count,fresh)
+        count,at,cost,rows,shape,ref=s.get('result',(0,-math.inf,0,[],None,None))
+        shown=visible(im,now-at,cost,rows,ref) if shape==im.shape else []
+        key=(seq,count,len(shown))
         if s.get('key')!=key:
             s['key']=key
             s['shown']+=1
             out=im.copy()
-            if fresh:paint(out,rows)
+            paint(out,shown)
             h,w=im.shape[:2]
             scale=min(1,max(1,panel.winfo_width())/w,max(1,panel.winfo_height())/h)
             out=cv2.resize(out,(max(1,int(w*scale)),max(1,int(h*scale))))
@@ -271,7 +320,7 @@ def desktop():
         if dt>=1:
             s['rates']=(now,seq,count,s['shown'])
             msg.set('Конец видео' if s.get('end') else
-                f"Вход {(seq-a)/dt:.1f} · показ {(s['shown']-c)/dt:.1f} · анализ {(count-b)/dt:.1f} кадр/с · {cost*1000:.0f} мс · объектов {len(rows) if fresh else '—'}")
+                f"Вход {(seq-a)/dt:.1f} · показ {(s['shown']-c)/dt:.1f} · анализ {(count-b)/dt:.1f} кадр/с · {cost*1000:.0f} мс · объектов {len(shown) if count else '—'}")
     root.protocol('WM_DELETE_WINDOW',lambda:(halt(),root.destroy()))
     tick()
     root.mainloop()
@@ -279,12 +328,14 @@ def desktop():
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
+    p.add_argument('--diagnose',action='store_true')
     p.add_argument('--archive')
     p.add_argument('--csv',default='report.csv')
     p.add_argument('--hz',type=float,default=1)
     args=p.parse_args()
     cv2.setNumThreads(max(1,min(3,(os.cpu_count() or 2)-1)))
-    if args.archive:
+    if args.diagnose:print(json.dumps(benchmark(CPU())))
+    elif args.archive:
         if not 0<args.hz<=30:p.error('0 < hz <= 30')
         print(archive(CPU(),args.archive,args.csv,args.hz),'samples')
     else:desktop()

@@ -1426,7 +1426,7 @@ setupSamples()
 async function laptopZip(){
  const files=['start-laptop.cmd','laptop.py','LAPTOP.md']
  return datasetZip(await Promise.all(files.map(async name=>{
-  const r=await fetch('./'+name+'?v=cpu1')
+  const r=await fetch('./'+name+'?v=cpu2')
   if(!r.ok)throw Error(name)
   const data=await r.text()
   if(!data.startsWith({'start-laptop.cmd':'@echo off','laptop.py':'"""Local CPU','LAPTOP.md':'# Hedin'}[name]))throw Error(name)
