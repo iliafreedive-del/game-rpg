@@ -751,7 +751,8 @@ test('vision starts with landmarks and cannot switch to retired modes',()=>{
   h.evalIn('setMode("'+mode+'")')
   assert.equal(h.evalIn('mode'),'track')
  }
- assert.doesNotMatch(html,/anatomy\.js|FaceLandmarker|gestureToggle|skeletonLayer|Окно сканирования|рентген|скелет/i)
+ assert.doesNotMatch(html,/anatomy\.js|FaceLandmarker|gestureToggle|skeletonLayer|Окно сканирования|рентген/i)
+ assert.match(html,/id="qBody">Скелет/)
 })
 test('point, hand and clean views remain selectable',()=>{
  const h=visionHarness()
@@ -809,4 +810,22 @@ test('Windows archive includes the launcher, local detector and instructions',as
  const blob=await h.evalIn('laptopZip()')
  const s=await blob.text()
  for(const name of ['start-laptop.cmd','laptop.py','LAPTOP.md'])assert.ok(s.includes(name))
+})
+test('mobile toolbar switches overlay and detector independently',()=>{
+ const h=visionHarness(),e=h.elements
+ e.qBoxes.onclick()
+ assert.ok(h.evalIn("mode==='objects'&&roomMode&&roomBoxes"))
+ e.qMasks.onclick()
+ assert.ok(h.evalIn("roomMode&&!roomBoxes"))
+ e.qDepot.onclick()
+ assert.ok(h.evalIn("factoryMode&&!roomMode"))
+ e.qCars.onclick()
+ assert.ok(h.evalIn("mode==='objects'&&!factoryMode&&!roomMode"))
+ for(const [id,m] of Object.entries({qBody:'body',qHands:'hands',qOff:'off',qTrack:'track'})){
+  e[id].onclick()
+  assert.equal(h.evalIn('mode'),m)
+ }
+ h.evalIn('window.clipActive=true')
+ e.qBoxes.onclick()
+ assert.equal(h.evalIn('mode'),'track')
 })

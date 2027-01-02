@@ -622,7 +622,7 @@ const sceneVision=(()=>{
   }
   const {items,mask,dx,dy,sw,sh}=layer,m=$('mirror').checked
   ctx.save();if(m){ctx.translate(W,0);ctx.scale(-1,1)}
-  const view=roomMode?'color':mask?$('carView').value:'boxes'
+  const view=roomMode?(roomBoxes?'boxes':'color'):mask?$('carView').value:'boxes'
   if(items.length&&!window.clipActive&&video.readyState>=2&&layer.checkedTime!==key){
    layer.checkedTime=key
    const current=gray(video)
@@ -1196,8 +1196,29 @@ $('analyzeClip').onclick=async()=>{
 
 }
 
+let roomBoxes=false
+const quickModes={qBoxes:'boxes',qMasks:'masks',qBody:'body',qCars:'cars',qHands:'hands',qTrack:'track',qDepot:'warehouse',qOff:'off'}
+function syncQuick(){
+ const selected=mode!=='objects'?mode:factoryMode?'warehouse':roomMode?(roomBoxes?'boxes':'masks'):'cars'
+ for(const [id,key] of Object.entries(quickModes))$(id).setAttribute?.('aria-pressed',String(selected===key))
+}
+for(const [id,key] of Object.entries(quickModes))$(id).onclick=()=>{
+ if(window.clipActive){$('clipInfo').textContent='Закрой видео перед сменой режима';$('clipInfo').scrollIntoView?.();return}
+ if(key==='boxes'||key==='masks'){
+  if(mode==='objects'&&roomMode&&roomBoxes!==(key==='boxes')){
+   roomBoxes=key==='boxes'
+   syncQuick()
+   if(!running)window.updateCarsUI()
+   return
+  }
+  selectCars('room',key==='boxes')
+ }else if(key==='cars'||key==='warehouse')selectCars(key==='warehouse')
+ else{factoryMode=roomMode=false;setMode(key)}
+}
+syncQuick()
 const defaultTitle=$('introTitle').textContent,defaultText=$('introText').textContent
 window.updateCarsUI=()=>{
+ syncQuick()
  const active=mode==='objects'
  $('warehouseNote').hidden=!(active&&factoryMode)
  $('roadControls').hidden=factoryMode||roomMode
@@ -1208,24 +1229,26 @@ window.updateCarsUI=()=>{
  $('viewTools').hidden=!active
  $('carsHUD').hidden=!active
  $('carsHUD').textContent=running?'Запускаю детектор…':'Режим машин · включи камеру или выбери файл ниже'
- $('introTitle').textContent=active?'Транспорт · 0.4.9':defaultTitle
+ $('introTitle').textContent=active?'Транспорт · 0.5.0':defaultTitle
+ if(!active)$('introTitle').textContent=({body:'Скелет · суставы и углы',hands:'Кисти и жесты',off:'Без меток',track:'Точки лица и тела'})[mode]||defaultTitle
  $('introText').textContent=active?'Для парковки и дальних машин выбери «Дальний план». Жёлтая линия считает проезды при неподвижной камере.':defaultText
  $('start').textContent=active?'Включить камеру для машин':'Включить камеру'
  if(active&&roomMode){
-  $('introTitle').textContent='Люди и предметы · 0.4.9'
+  $('introTitle').textContent=roomBoxes?'Объекты · рамки':'Объекты · цветные маски'
   $('introText').textContent='Анализ всего кадра. Для коробок и погрузчиков выбери «Склад».'
   $('start').textContent='Включить камеру'
   $('carsHUD').textContent='Весь кадр · камера или видеофайл'
  }
  if(active&&factoryMode){
-  $('introTitle').textContent='Склад · 0.4.9'
+  $('introTitle').textContent='Склад · 0.5.0'
   $('introText').textContent='Наведи камеру на коробки или технику. Первая загрузка модели около 12 МБ.'
   $('start').textContent='Включить камеру склада'
   $('carsHUD').textContent='Склад · камера или видеофайл'
  }
 }
-function selectCars(depot=false){
+function selectCars(depot=false,boxes=false){
  if(window.clipActive){$('carsHUD').hidden=false;$('carsHUD').textContent='Сначала закрой видео';return}
+ roomBoxes=boxes
  roomMode=depot==="room"
  factoryMode=depot===true
  if(!running){facing='environment';$('mirror').checked=false}
